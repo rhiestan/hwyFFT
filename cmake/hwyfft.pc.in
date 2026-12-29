@@ -1,0 +1,10 @@
+prefix=@CMAKE_INSTALL_PREFIX@
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: hwyfft
+Description: Fast Fourier transforms built on Google Highway
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lhwyfft@HWYFFT_PC_POSTFIX@
+Libs.private: @HWYFFT_PC_LIBS_PRIVATE@
+Cflags: -I${includedir}

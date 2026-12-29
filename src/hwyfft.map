@@ -1,0 +1,6 @@
+/* The symbols a shared hwyfft exports on ELF platforms (ld version script):
+   not those of Highway and the C++ standard library that it contains. */
+{
+  global: hwyfft_*; hwyfftf_*;
+  local: *;
+};

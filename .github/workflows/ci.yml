@@ -1,0 +1,357 @@
+# Builds hwyFFT and runs its tests on Linux, macOS and Windows, on x86-64 and
+# ARM64. Each job of `test` covers one compiler: Debug and Release, shared and
+# static, with warnings as errors and one test run per SIMD target
+# (`targets`; a target that is not available there is an error). It installs
+# three configurations into one prefix and builds programs that use the
+# packages. Highway and doctest are downloaded by the build.
+#
+# The other jobs run the AVX-512 target in Intel SDE, the tests with
+# AddressSanitizer and UndefinedBehaviorSanitizer and with ThreadSanitizer,
+# and FINUFFT's own tests with hwyFFT in the place of FFTW.
+#
+# Not tested anywhere: AVX-512 on macOS (the runners have no such CPU and SDE
+# does not run there).
+#
+# The jobs with a `package` name pack their installation as an archive
+# (hwyfft-<version>-<package>.tar.gz, .zip on Windows), uploaded as a workflow
+# artifact. Pushing a tag v<version> (the version of CMakeLists.txt) then
+# creates a draft GitHub release with these archives, once all jobs have
+# passed; it is published by hand.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FINUFFT_VERSION: 2.6.0
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86-64 GCC
+            os: ubuntu-24.04
+            cc: gcc
+            cxx: g++
+            targets: SSE2;SSE4;AVX2
+            package: linux-x86_64
+          - name: Linux x86-64 Clang
+            os: ubuntu-24.04
+            cc: clang
+            cxx: clang++
+            targets: SSE2;SSE4;AVX2
+          - name: Linux ARM64 GCC
+            os: ubuntu-24.04-arm
+            cc: gcc
+            cxx: g++
+            targets: NEON_WITHOUT_AES;NEON
+            package: linux-arm64
+          - name: Linux ARM64 Clang
+            os: ubuntu-24.04-arm
+            cc: clang
+            cxx: clang++
+            targets: NEON_WITHOUT_AES;NEON
+          - name: macOS ARM64 AppleClang
+            os: macos-latest
+            cc: clang
+            cxx: clang++
+            targets: NEON
+            package: macos-arm64
+          - name: macOS x86-64 AppleClang
+            os: macos-15-intel
+            cc: clang
+            cxx: clang++
+            targets: SSE2;SSE4;AVX2
+          - name: Windows x86-64 MSVC 2022
+            os: windows-2022
+            cc: cl
+            cxx: cl
+            vcvars: vcvars64.bat
+            targets: SSE2;SSE4;AVX2
+          - name: Windows x86-64 clang-cl
+            os: windows-2022
+            cc: clang-cl
+            cxx: clang-cl
+            vcvars: vcvars64.bat
+            llvm: x64
+            targets: SSE2;SSE4;AVX2
+            package: windows-x64
+          # The tools of Visual Studio 2022 (14.44), which the image has as a
+          # component of a later version. Highway has no NEON for MSVC, only
+          # its portable target.
+          - name: Windows ARM64 MSVC 2022
+            os: windows-11-arm
+            cc: cl
+            cxx: cl
+            vcvars: vcvarsarm64.bat -vcvars_ver=14.44
+            targets: EMU128
+          # Highway does not choose the target at runtime there.
+          - name: Windows ARM64 clang-cl
+            os: windows-11-arm
+            cc: clang-cl
+            cxx: clang-cl
+            vcvars: vcvarsarm64.bat
+            llvm: ARM64
+            targets: NEON_WITHOUT_AES
+            package: windows-arm64
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+
+    steps:
+      - name: Check out hwyFFT
+        uses: actions/checkout@v7
+        with:
+          path: hwyFFT
+
+      # On Windows, the MSVC environment provides Visual Studio's Ninja.
+      - name: Install Ninja
+        if: runner.os != 'Windows'
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -q
+            sudo apt-get install -y -q ninja-build
+          elif ! command -v ninja; then
+            brew install ninja
+          fi
+
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: hwyFFT/.github/scripts/msvc_environment.ps1 "${{ matrix.vcvars }}" "${{ matrix.llvm }}"
+
+      - name: Show the compiler
+        run: |
+          case "$CXX" in
+            cl) cl 2>&1 | head -n 2 ;;
+            *) "$CXX" --version ;;
+          esac
+
+      # Release comes last, so that the pkg-config file refers to it.
+      - name: Debug, shared
+        run: hwyFFT/.github/scripts/build_and_test.sh shared Debug "-DHWYFFT_TEST_TARGETS=${{ matrix.targets }}" -DHWYFFT_REQUIRE_TARGETS=ON
+      - name: Debug, static
+        run: hwyFFT/.github/scripts/build_and_test.sh static Debug "-DHWYFFT_TEST_TARGETS=${{ matrix.targets }}" -DHWYFFT_REQUIRE_TARGETS=ON
+      - name: RelWithDebInfo, only built
+        env:
+          HWYFFT_SKIP_TESTS: 1
+        run: |
+          hwyFFT/.github/scripts/build_and_test.sh shared RelWithDebInfo
+          hwyFFT/.github/scripts/build_and_test.sh static RelWithDebInfo
+      - name: Release, shared
+        run: hwyFFT/.github/scripts/build_and_test.sh shared Release "-DHWYFFT_TEST_TARGETS=${{ matrix.targets }}" -DHWYFFT_REQUIRE_TARGETS=ON
+      - name: Release, static
+        run: hwyFFT/.github/scripts/build_and_test.sh static Release "-DHWYFFT_TEST_TARGETS=${{ matrix.targets }}" -DHWYFFT_REQUIRE_TARGETS=ON
+
+      - name: Installed packages
+        run: |
+          hwyFFT/.github/scripts/test_install.sh shared Debug RelWithDebInfo Release
+          hwyFFT/.github/scripts/test_install.sh static Debug RelWithDebInfo Release
+
+      # The archive holds the installation in hwyfft-<version>-<package>/.
+      - name: Pack the installation
+        if: matrix.package
+        id: pack
+        run: |
+          version=$(sed -n 's/^project(hwyfft VERSION \([0-9.]*\).*/\1/p' hwyFFT/CMakeLists.txt)
+          name="hwyfft-$version-${{ matrix.package }}"
+          mkdir -p dist
+          cp -R install-shared "$name"
+          cp hwyFFT/README.md "$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a -tzip -bso0 "dist/$name.zip" "$name"
+          else
+            tar -czf "dist/$name.tar.gz" "$name"
+          fi
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload the archive
+        if: matrix.package
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: dist/*
+          if-no-files-found: error
+
+      - name: Upload the test log
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-log-${{ matrix.os }}-${{ matrix.cc }}
+          path: build-*/Testing/Temporary/LastTest*.log
+          if-no-files-found: ignore
+
+  avx512:
+    name: AVX-512 in SDE, ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux GCC, os: ubuntu-24.04, cc: gcc, cxx: g++}
+          - {name: Linux Clang, os: ubuntu-24.04, cc: clang, cxx: clang++}
+          - {name: Windows clang-cl, os: windows-2022, cc: clang-cl, cxx: clang-cl}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - name: Check out hwyFFT
+        uses: actions/checkout@v7
+        with:
+          path: hwyFFT
+      - name: Install Ninja
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: hwyFFT/.github/scripts/msvc_environment.ps1 vcvars64.bat x64
+      - name: Set up Intel SDE
+        uses: petarpetrovt/setup-sde@v7.0
+      - name: Build and test
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            sde="$(cygpath -m "$SDE_PATH")/sde.exe"
+          else
+            sde="$SDE_PATH/sde64"
+            # SDE attaches to the program it runs.
+            sudo sysctl -w kernel.yama.ptrace_scope=0
+          fi
+          hwyFFT/.github/scripts/build_and_test.sh static Release \
+            -DHWYFFT_SDE="$sde" -DHWYFFT_TEST_TARGETS=AVX3 -DHWYFFT_REQUIRE_TARGETS=ON
+
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ASan + UBSan
+            flags: -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer
+          - name: TSan
+            flags: -fsanitize=thread -fno-omit-frame-pointer
+    env:
+      CC: clang
+      CXX: clang++
+      CFLAGS: ${{ matrix.flags }}
+      CXXFLAGS: ${{ matrix.flags }}
+      LDFLAGS: ${{ matrix.flags }}
+      UBSAN_OPTIONS: print_stacktrace=1
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - name: Check out hwyFFT
+        uses: actions/checkout@v7
+        with:
+          path: hwyFFT
+      - name: Install Ninja
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+          # The sanitizers' shadow memory needs less randomized addresses.
+          sudo sysctl -w vm.mmap_rnd_bits=28
+      - name: Build and test
+        run: >-
+          hwyFFT/.github/scripts/build_and_test.sh static Release
+          "-DHWYFFT_TEST_TARGETS=SSE2;SSE4;AVX2" -DHWYFFT_REQUIRE_TARGETS=ON
+
+  finufft:
+    name: FINUFFT on ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: Linux GCC, os: ubuntu-24.04, cc: gcc, cxx: g++}
+          - {name: Windows MSVC, os: windows-2022, cc: cl, cxx: cl}
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - name: Check out hwyFFT
+        uses: actions/checkout@v7
+        with:
+          path: hwyFFT
+      - name: Check out FINUFFT
+        uses: actions/checkout@v7
+        with:
+          repository: flatironinstitute/finufft
+          ref: v${{ env.FINUFFT_VERSION }}
+          path: finufft
+      - name: Install Ninja
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ninja-build
+      - name: Set up the MSVC environment
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: hwyFFT/.github/scripts/msvc_environment.ps1 vcvars64.bat
+      - name: Install hwyFFT
+        env:
+          HWYFFT_SKIP_TESTS: 1
+        run: hwyFFT/.github/scripts/build_and_test.sh shared Release
+      - name: Build and test FINUFFT
+        run: hwyFFT/.github/scripts/test_finufft.sh finufft install-shared
+
+  # A draft release for a tag v<version>, with the archives of this run.
+  release:
+    name: Draft release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, avx512, sanitizers, finufft]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - name: Check out hwyFFT
+        uses: actions/checkout@v7
+
+      - name: Check the version
+        run: |
+          version=$(sed -n 's/^project(hwyfft VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Tag $TAG does not match the version $version of CMakeLists.txt"
+            exit 1
+          fi
+
+      - name: Download the archives
+        run: gh run download "$GITHUB_RUN_ID" --pattern 'hwyfft-*' --dir dist
+
+      # A rerun replaces the archives of an existing release.
+      - name: Create the draft release
+        run: |
+          files=(dist/*/*)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --draft --verify-tag \
+              --title "hwyFFT ${TAG#v}" --generate-notes
+          fi

@@ -1,0 +1,17 @@
+# CMake package configuration of hwyFFT:
+#
+#   find_package(hwyfft 0.1 REQUIRED)
+#   target_link_libraries(my_app PRIVATE hwyfft::hwyfft)
+
+@PACKAGE_INIT@
+
+# A static hwyFFT built against an installed Highway package needs it at link
+# time. (Otherwise Highway is either inside the shared library or installed
+# with hwyFFT as hwyfft::hwy.)
+if(@HWYFFT_FIND_HWY_PACKAGE@)
+  include(CMakeFindDependencyMacro)
+  find_dependency(hwy @HWYFFT_HWY_VERSION@)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/hwyfftTargets.cmake")
+check_required_components(hwyfft)

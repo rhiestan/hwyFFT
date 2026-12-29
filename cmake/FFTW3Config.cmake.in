@@ -1,0 +1,27 @@
+# hwyFFT in the place of FFTW3. This is not FFTW: it provides the part of its
+# interface that hwyFFT implements (see fftw3.h).
+#
+#   cmake -DFFTW3_DIR=<prefix>/share/hwyfft/compat/cmake ...
+#
+#   find_package(FFTW3 REQUIRED)
+#   target_link_libraries(my_app PRIVATE FFTW3::fftw3 FFTW3::fftw3f)
+#
+# Both targets are the same library, which contains both precisions.
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(hwyfft @PROJECT_VERSION@ EXACT CONFIG
+                PATHS "@PACKAGE_HWYFFT_CMAKE_DIR@" NO_DEFAULT_PATH)
+
+foreach(_target fftw3 fftw3f)
+  if(NOT TARGET FFTW3::${_target})
+    add_library(FFTW3::${_target} INTERFACE IMPORTED)
+    set_target_properties(FFTW3::${_target} PROPERTIES
+      INTERFACE_INCLUDE_DIRECTORIES "@PACKAGE_HWYFFT_COMPAT_DIR@/include"
+      INTERFACE_LINK_LIBRARIES hwyfft::hwyfft)
+  endif()
+endforeach()
+unset(_target)
+
+check_required_components(FFTW3)

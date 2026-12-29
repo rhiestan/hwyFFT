@@ -1,0 +1,438 @@
+// The transforms for one SIMD target; see plan.h for how they fit together.
+// Included once per target by kernels_f32.cc and kernels_f64.cc.
+#include <stddef.h>
+
+#include <algorithm>
+#include <utility>
+
+#include "hwy/highway.h"
+#include "src/plan.h"
+
+// clang-format off
+#if defined(HWYFFT_SRC_KERNELS_INL_H_) == defined(HWY_TARGET_TOGGLE)
+#ifdef HWYFFT_SRC_KERNELS_INL_H_
+#undef HWYFFT_SRC_KERNELS_INL_H_
+#else
+#define HWYFFT_SRC_KERNELS_INL_H_
+#endif
+// clang-format on
+
+HWY_BEFORE_NAMESPACE();
+namespace hwyfft {
+namespace HWY_NAMESPACE {
+
+namespace hn = hwy::HWY_NAMESPACE;
+
+// ---------------------------------------------------------------------------
+// Vectors of complex numbers
+
+template <class D>
+struct Complex {
+  hn::Vec<D> re, im;
+};
+
+// Vector pair i of a work array.
+template <class D, typename T = hn::TFromD<D>>
+HWY_INLINE Complex<D> LoadPair(D d, const T* HWY_RESTRICT x, size_t i) {
+  const size_t lanes = hn::Lanes(d);
+  return {hn::Load(d, x + 2 * i * lanes), hn::Load(d, x + (2 * i + 1) * lanes)};
+}
+
+template <class D, typename T = hn::TFromD<D>>
+HWY_INLINE void StorePair(D d, Complex<D> v, T* HWY_RESTRICT x, size_t i) {
+  const size_t lanes = hn::Lanes(d);
+  hn::Store(v.re, d, x + 2 * i * lanes);
+  hn::Store(v.im, d, x + (2 * i + 1) * lanes);
+}
+
+// The same (interleaved) complex number in all lanes.
+template <class D, typename T = hn::TFromD<D>>
+HWY_INLINE Complex<D> SetPair(D d, const T* z) {
+  return {hn::Set(d, z[0]), hn::Set(d, z[1])};
+}
+
+template <class D>
+HWY_INLINE Complex<D> Add(D /*d*/, Complex<D> a, Complex<D> b) {
+  return {hn::Add(a.re, b.re), hn::Add(a.im, b.im)};
+}
+
+template <class D>
+HWY_INLINE Complex<D> Sub(D /*d*/, Complex<D> a, Complex<D> b) {
+  return {hn::Sub(a.re, b.re), hn::Sub(a.im, b.im)};
+}
+
+template <class D>
+HWY_INLINE Complex<D> Mul(D /*d*/, Complex<D> a, Complex<D> b) {
+  return {hn::MulSub(a.re, b.re, hn::Mul(a.im, b.im)),
+          hn::MulAdd(a.re, b.im, hn::Mul(a.im, b.re))};
+}
+
+// a - i b and a + i b.
+template <class D>
+HWY_INLINE Complex<D> SubI(D /*d*/, Complex<D> a, Complex<D> b) {
+  return {hn::Add(a.re, b.im), hn::Sub(a.im, b.re)};
+}
+template <class D>
+HWY_INLINE Complex<D> AddI(D /*d*/, Complex<D> a, Complex<D> b) {
+  return {hn::Sub(a.re, b.im), hn::Add(a.im, b.re)};
+}
+
+// ---------------------------------------------------------------------------
+// Transforms of the length of a radix, in place
+
+template <class D, typename T>
+HWY_INLINE void Butterfly2(D d, Complex<D>* HWY_RESTRICT a, const T*) {
+  const Complex<D> a0 = a[0];
+  a[0] = Add(d, a0, a[1]);
+  a[1] = Sub(d, a0, a[1]);
+}
+
+template <class D, typename T>
+HWY_INLINE void Butterfly4(D d, Complex<D>* HWY_RESTRICT a, const T*) {
+  const Complex<D> sum02 = Add(d, a[0], a[2]);
+  const Complex<D> dif02 = Sub(d, a[0], a[2]);
+  const Complex<D> sum13 = Add(d, a[1], a[3]);
+  const Complex<D> dif13 = Sub(d, a[1], a[3]);
+  a[0] = Add(d, sum02, sum13);
+  a[1] = SubI(d, dif02, dif13);
+  a[2] = Sub(d, sum02, sum13);
+  a[3] = AddI(d, dif02, dif13);
+}
+
+// Any odd radix, by the definition, but with inputs j and radix - j combined.
+// `roots` is Stage::roots.
+template <class D, typename T>
+HWY_INLINE void ButterflyOdd(D d, size_t radix, Complex<D>* HWY_RESTRICT a,
+                             const T* HWY_RESTRICT roots) {
+  const size_t half = (radix - 1) / 2;
+  Complex<D> sum[(kMaxDirectPrime + 1) / 2];
+  Complex<D> dif[(kMaxDirectPrime + 1) / 2];
+  const Complex<D> a0 = a[0];
+  Complex<D> total = a0;
+  for (size_t j = 1; j <= half; ++j) {
+    sum[j] = Add(d, a[j], a[radix - j]);
+    dif[j] = Sub(d, a[j], a[radix - j]);
+    total = Add(d, total, sum[j]);
+  }
+  a[0] = total;
+  for (size_t k = 1; k <= half; ++k) {
+    Complex<D> even = a0;
+    Complex<D> odd = {hn::Zero(d), hn::Zero(d)};
+    for (size_t j = 1; j <= half; ++j, roots += 2) {
+      const auto c = hn::Set(d, roots[0]);
+      const auto s = hn::Set(d, roots[1]);
+      even.re = hn::MulAdd(c, sum[j].re, even.re);
+      even.im = hn::MulAdd(c, sum[j].im, even.im);
+      odd.re = hn::MulAdd(s, dif[j].re, odd.re);
+      odd.im = hn::MulAdd(s, dif[j].im, odd.im);
+    }
+    a[k] = SubI(d, even, odd);
+    a[radix - k] = AddI(d, even, odd);
+  }
+}
+
+template <size_t kRadix, class D, typename T>
+HWY_INLINE void Butterfly(D d, size_t radix, Complex<D>* HWY_RESTRICT a,
+                          const T* HWY_RESTRICT roots) {
+  if constexpr (kRadix == 2) {
+    Butterfly2(d, a, roots);
+  } else if constexpr (kRadix == 4) {
+    Butterfly4(d, a, roots);
+  } else {
+    // The constant lets the compiler unroll the loops.
+    ButterflyOdd(d, kRadix != 0 ? kRadix : radix, a, roots);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// LaneFft
+
+// One Stockham pass from x to y. kRadix is the radix, or 0 for any odd one.
+template <size_t kRadix, class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void RunStage(D d, const Stage<T>& stage, const T* HWY_RESTRICT x,
+                           T* HWY_RESTRICT y) {
+  const size_t radix = kRadix != 0 ? kRadix : stage.radix;
+  const size_t m = stage.m;
+  const size_t s = stage.s;
+  const T* HWY_RESTRICT roots = stage.roots.data();
+  Complex<D> a[kRadix != 0 ? kRadix : kMaxDirectPrime];
+
+  // p = 0: all twiddle factors are 1.
+  for (size_t q = 0; q < s; ++q) {
+    for (size_t k = 0; k < radix; ++k) a[k] = LoadPair(d, x, q + s * m * k);
+    Butterfly<kRadix>(d, radix, a, roots);
+    for (size_t j = 0; j < radix; ++j) StorePair(d, a[j], y, q + s * j);
+  }
+  for (size_t p = 1; p < m; ++p) {
+    const T* HWY_RESTRICT twiddles =
+        stage.twiddles.data() + 2 * (radix - 1) * p;
+    for (size_t q = 0; q < s; ++q) {
+      for (size_t k = 0; k < radix; ++k) {
+        a[k] = LoadPair(d, x, q + s * (p + m * k));
+      }
+      Butterfly<kRadix>(d, radix, a, roots);
+      StorePair(d, a[0], y, q + s * radix * p);
+      for (size_t j = 1; j < radix; ++j) {
+        const Complex<D> w = SetPair(d, twiddles + 2 * (j - 1));
+        StorePair(d, Mul(d, a[j], w), y, q + s * (radix * p + j));
+      }
+    }
+  }
+}
+
+template <class D, typename T = hn::TFromD<D>>
+void RunAnyStage(D d, const Stage<T>& stage, const T* HWY_RESTRICT x,
+                 T* HWY_RESTRICT y) {
+  switch (stage.radix) {
+    case 2:
+      return RunStage<2>(d, stage, x, y);
+    case 3:
+      return RunStage<3>(d, stage, x, y);
+    case 4:
+      return RunStage<4>(d, stage, x, y);
+    case 5:
+      return RunStage<5>(d, stage, x, y);
+    case 7:
+      return RunStage<7>(d, stage, x, y);
+    default:
+      return RunStage<0>(d, stage, x, y);
+  }
+}
+
+// Transforms the lines in the work array x, with y as a second one. Returns
+// the array with the result, which is one of the two.
+template <class D, typename T = hn::TFromD<D>>
+T* RunLaneFft(D d, const LaneFft<T>& fft, T* x, T* y) {
+  if (fft.convolution == nullptr) {
+    for (const Stage<T>& stage : fft.stages) {
+      RunAnyStage(d, stage, x, y);
+      std::swap(x, y);
+    }
+    return x;
+  }
+
+  const LaneFft<T>& convolution = *fft.convolution;
+  const T* HWY_RESTRICT chirp = fft.chirp.data();
+  const T* HWY_RESTRICT spectrum = fft.spectrum.data();
+  for (size_t k = 0; k < fft.n; ++k) {
+    StorePair(d, Mul(d, LoadPair(d, x, k), SetPair(d, chirp + 2 * k)), x, k);
+  }
+  std::fill(x + 2 * hn::Lanes(d) * fft.n, x + 2 * hn::Lanes(d) * convolution.n,
+            T{0});
+  T* z = RunLaneFft(d, convolution, x, y);
+  // Backward: with the real and imaginary parts swapped before and after.
+  for (size_t k = 0; k < convolution.n; ++k) {
+    const Complex<D> v =
+        Mul(d, LoadPair(d, z, k), SetPair(d, spectrum + 2 * k));
+    StorePair(d, Complex<D>{v.im, v.re}, z, k);
+  }
+  z = RunLaneFft(d, convolution, z, z == x ? y : x);
+  for (size_t k = 0; k < fft.n; ++k) {
+    const Complex<D> v = LoadPair(d, z, k);
+    StorePair(d, Mul(d, Complex<D>{v.im, v.re}, SetPair(d, chirp + 2 * k)), z,
+              k);
+  }
+  return z;
+}
+
+// ---------------------------------------------------------------------------
+// Between the arrays of the user, without alignment, and work arrays. `line`
+// and `lane` are the steps along a line and from line to line, in complex
+// numbers; `count` <= lanes is the number of lines. `swap` swaps the real and
+// imaginary parts.
+
+template <class D, typename T = hn::TFromD<D>>
+void LoadLines(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
+               size_t count, bool swap, T* HWY_RESTRICT to) {
+  const size_t lanes = hn::Lanes(d);
+  if (lane == 1 && count == lanes) {
+    for (size_t i = 0; i < n; ++i) {
+      Complex<D> v;
+      hn::LoadInterleaved2(d, from + 2 * static_cast<ptrdiff_t>(i) * line, v.re,
+                           v.im);
+      if (swap) std::swap(v.re, v.im);
+      StorePair(d, v, to, i);
+    }
+    return;
+  }
+  const size_t re = swap ? lanes : 0;
+  const size_t im = swap ? 0 : lanes;
+  for (size_t i = 0; i < n; ++i, to += 2 * lanes) {
+    const T* row = from + 2 * static_cast<ptrdiff_t>(i) * line;
+    for (size_t j = 0; j < count; ++j) {
+      const T* z = row + 2 * static_cast<ptrdiff_t>(j) * lane;
+      to[re + j] = z[0];
+      to[im + j] = z[1];
+    }
+    // The unused lanes must not cause slow or invalid operations.
+    for (size_t j = count; j < lanes; ++j) to[j] = to[lanes + j] = T{0};
+  }
+}
+
+template <class D, typename T = hn::TFromD<D>>
+void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
+                ptrdiff_t lane, size_t n, size_t count, bool swap) {
+  const size_t lanes = hn::Lanes(d);
+  if (lane == 1 && count == lanes) {
+    for (size_t i = 0; i < n; ++i) {
+      Complex<D> v = LoadPair(d, from, i);
+      if (swap) std::swap(v.re, v.im);
+      hn::StoreInterleaved2(v.re, v.im, d,
+                            to + 2 * static_cast<ptrdiff_t>(i) * line);
+    }
+    return;
+  }
+  const size_t re = swap ? lanes : 0;
+  const size_t im = swap ? 0 : lanes;
+  for (size_t i = 0; i < n; ++i, from += 2 * lanes) {
+    T* row = to + 2 * static_cast<ptrdiff_t>(i) * line;
+    for (size_t j = 0; j < count; ++j) {
+      T* z = row + 2 * static_cast<ptrdiff_t>(j) * lane;
+      z[0] = from[re + j];
+      z[1] = from[im + j];
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// SingleFft
+
+// `in` and `out` may be the same with the same step. `work` has
+// fft.work_size elements.
+template <class D, typename T = hn::TFromD<D>>
+void RunSingleFft(D d, const SingleFft<T>& fft, const T* in, ptrdiff_t in_step,
+                  T* out, ptrdiff_t out_step, bool swap, T* work) {
+  const size_t lanes = hn::Lanes(d);
+  if (fft.convolution != nullptr) {
+    const SingleFft<T>& convolution = *fft.convolution;
+    const size_t m = convolution.n;
+    T* HWY_RESTRICT x = work;
+    T* HWY_RESTRICT y = x + PaddedSize(m, lanes);
+    T* inner_work = y + PaddedSize(m, lanes);
+    const T* HWY_RESTRICT chirp = fft.chirp.data();
+    const T* HWY_RESTRICT spectrum = fft.spectrum.data();
+    const size_t re = swap ? 1 : 0;
+    const size_t im = 1 - re;
+    for (size_t k = 0; k < fft.n; ++k) {
+      const T* z = in + 2 * static_cast<ptrdiff_t>(k) * in_step;
+      x[2 * k] = z[re] * chirp[2 * k] - z[im] * chirp[2 * k + 1];
+      x[2 * k + 1] = z[re] * chirp[2 * k + 1] + z[im] * chirp[2 * k];
+    }
+    std::fill(x + 2 * fft.n, x + 2 * m, T{0});
+    RunSingleFft(d, convolution, x, 1, y, 1, false, inner_work);
+    for (size_t k = 0; k < m; ++k) {
+      const T a = y[2 * k];
+      const T b = y[2 * k + 1];
+      y[2 * k] = a * spectrum[2 * k] - b * spectrum[2 * k + 1];
+      y[2 * k + 1] = a * spectrum[2 * k + 1] + b * spectrum[2 * k];
+    }
+    RunSingleFft(d, convolution, y, 1, x, 1, true, inner_work);
+    for (size_t k = 0; k < fft.n; ++k) {
+      T* z = out + 2 * static_cast<ptrdiff_t>(k) * out_step;
+      const T a = x[2 * k];
+      const T b = x[2 * k + 1];
+      z[re] = a * chirp[2 * k] - b * chirp[2 * k + 1];
+      z[im] = a * chirp[2 * k + 1] + b * chirp[2 * k];
+    }
+    return;
+  }
+
+  // With x as a matrix of n1 rows and n2 columns: transform the columns,
+  // multiply element (k, j) by exp(-2 pi i j k / n), transform the rows.
+  // Element (k, l) of the result is element k + n1 l of the transform.
+  const size_t n1 = fft.columns->n;
+  const size_t n2 = fft.rows->n;
+  const ptrdiff_t row = static_cast<ptrdiff_t>(n2);
+  T* matrix = work;
+  T* x = work + PaddedSize(fft.n, lanes);
+  const T* HWY_RESTRICT twiddles = fft.twiddles.data();
+  {
+    T* y = x + 2 * lanes * fft.columns->work_length;
+    for (size_t j = 0; j < n2; j += lanes) {
+      const size_t count = std::min(lanes, n2 - j);
+      LoadLines(d, in + 2 * static_cast<ptrdiff_t>(j) * in_step, row * in_step,
+                in_step, n1, count, swap, x);
+      T* z = RunLaneFft(d, *fft.columns, x, y);
+      for (size_t k = 0; k < n1; ++k) {
+        StorePair(d, Mul(d, LoadPair(d, z, k), LoadPair(d, twiddles, k)), z, k);
+      }
+      twiddles += 2 * lanes * n1;
+      StoreLines(d, z, matrix + 2 * j, row, 1, n1, count, false);
+    }
+  }
+  T* y = x + 2 * lanes * fft.rows->work_length;
+  for (size_t k = 0; k < n1; k += lanes) {
+    const size_t count = std::min(lanes, n1 - k);
+    LoadLines(d, matrix + 2 * k * n2, 1, row, n2, count, false, x);
+    const T* z = RunLaneFft(d, *fft.rows, x, y);
+    StoreLines(d, z, out + 2 * static_cast<ptrdiff_t>(k) * out_step,
+               static_cast<ptrdiff_t>(n1) * out_step, out_step, n2, count,
+               swap);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Transform
+
+// All lines along the loop pass.lanes.
+template <class D, typename T = hn::TFromD<D>>
+void RunLines(D d, const Pass<T>& pass, bool swap, const T* in, T* out,
+              T* work) {
+  const size_t lanes = hn::Lanes(d);
+  const Loop& line = pass.line;
+  const Loop& lane = pass.lanes;
+  for (size_t j = 0; j < lane.n; j += lanes) {
+    const size_t count = std::min(lanes, lane.n - j);
+    const T* from = in + 2 * static_cast<ptrdiff_t>(j) * lane.in;
+    T* to = out + 2 * static_cast<ptrdiff_t>(j) * lane.out;
+    if (count <= pass.max_single) {
+      for (size_t i = 0; i < count; ++i) {
+        const ptrdiff_t offset = 2 * static_cast<ptrdiff_t>(i);
+        RunSingleFft(d, *pass.single_fft, from + offset * lane.in, line.in,
+                     to + offset * lane.out, line.out, swap, work);
+      }
+      continue;
+    }
+    T* y = work + 2 * lanes * pass.lane_fft->work_length;
+    LoadLines(d, from, line.in, lane.in, line.n, count, swap, work);
+    const T* z = RunLaneFft(d, *pass.lane_fft, work, y);
+    StoreLines(d, z, to, line.out, lane.out, line.n, count, swap);
+  }
+}
+
+// The outer loops of a pass, from number `level` on.
+template <class D, typename T = hn::TFromD<D>>
+void RunLoops(D d, const Pass<T>& pass, size_t level, bool swap, const T* in,
+              T* out, T* work) {
+  if (level == pass.outer.size()) {
+    return RunLines(d, pass, swap, in, out, work);
+  }
+  const Loop& loop = pass.outer[level];
+  for (size_t i = 0; i < loop.n; ++i) {
+    const ptrdiff_t offset = 2 * static_cast<ptrdiff_t>(i);
+    RunLoops(d, pass, level + 1, swap, in + offset * loop.in,
+             out + offset * loop.out, work);
+  }
+}
+
+template <typename T>
+void Execute(const Transform<T>& transform, const T* in, T* out, T* work) {
+  const hn::ScalableTag<T> d;
+  for (const Pass<T>& pass : transform.passes) {
+    RunLoops(d, pass, 0, transform.backward, in, out, work);
+    in = out;
+  }
+}
+
+template <typename T>
+const Kernels<T>* GetKernels() {
+  static const Kernels<T> kernels = {hn::Lanes(hn::ScalableTag<T>()),
+                                     &Execute<T>};
+  return &kernels;
+}
+
+}  // namespace HWY_NAMESPACE
+}  // namespace hwyfft
+HWY_AFTER_NAMESPACE();
+
+#endif  // include guard
