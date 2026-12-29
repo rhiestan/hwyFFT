@@ -1,5 +1,5 @@
 # Finds an installed hwyFFT: cmake -DCMAKE_PREFIX_PATH=<prefix>
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.18)
 project(hwyfft_consumer LANGUAGES C CXX)
 
 find_package(hwyfft 0.1 REQUIRED)

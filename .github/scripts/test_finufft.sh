@@ -32,4 +32,4 @@ if ! grep -q "hwyfft.compat.include" "$build/build.ninja"; then
   exit 1
 fi
 export PATH="$path:$PATH"
-ctest --test-dir "$build" --output-on-failure -j "$jobs"
+(cd "$build" && ctest --output-on-failure -j "$jobs")

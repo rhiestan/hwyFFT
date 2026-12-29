@@ -73,13 +73,13 @@ real-to-real transforms, or for Fortran.
 
 ## Build
 
-Needs CMake 3.21 and a C++20 compiler: Visual Studio 2022, GCC, Clang or
-AppleClang.
+Needs CMake 3.18 and a C++20 compiler: Visual Studio 2022, GCC, Clang or
+AppleClang. GCC 10 and Clang 11 (Debian 11) are the oldest versions tested.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build
-ctest --test-dir build
+(cd build && ctest)
 cmake --install build --prefix <prefix>
 ```
 

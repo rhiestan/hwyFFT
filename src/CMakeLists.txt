@@ -14,9 +14,12 @@ target_include_directories(hwyfft
   # Highway's foreach_target re-includes sources as "src/<file>".
   PRIVATE ${PROJECT_SOURCE_DIR}
 )
+# glibc before 2.34 has the functions behind std::mutex in a library of its
+# own, and without it libstdc++ silently does not lock.
+find_package(Threads REQUIRED)
 # hwyfft_options only applies to building hwyfft, not to its users (and is
 # not exported).
-target_link_libraries(hwyfft PRIVATE hwy::hwy
+target_link_libraries(hwyfft PRIVATE hwy::hwy Threads::Threads
                                      $<BUILD_INTERFACE:hwyfft_options>)
 target_compile_definitions(hwyfft
   PRIVATE HWYFFT_BUILDING
@@ -42,6 +45,14 @@ if(BUILD_SHARED_LIBS)
     set(_map "${CMAKE_CURRENT_SOURCE_DIR}/hwyfft.map")
     target_link_options(hwyfft PRIVATE "LINKER:--version-script=${_map}")
     set_target_properties(hwyfft PROPERTIES LINK_DEPENDS "${_map}")
+    # libstdc++ only has weak references to glibc's library for threads (see
+    # above), for which the linker may leave it out (--as-needed). A program
+    # that starts to use threads after it has loaded hwyfft needs it.
+    if(CMAKE_THREAD_LIBS_INIT)
+      target_link_libraries(hwyfft PRIVATE
+        "-Wl,--push-state,--no-as-needed" ${CMAKE_THREAD_LIBS_INIT}
+        "-Wl,--pop-state")
+    endif()
   endif()
 endif()
 

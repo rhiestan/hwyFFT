@@ -71,11 +71,11 @@ for config in "$@"; do
   cmake -S "$source_dir/tests/consumer" -B "consumer-$kind-$config" -G Ninja \
     -DCMAKE_BUILD_TYPE="$config" -DCMAKE_PREFIX_PATH="$prefix"
   cmake --build "consumer-$kind-$config"
-  ctest --test-dir "consumer-$kind-$config" --output-on-failure
+  (cd "consumer-$kind-$config" && ctest --output-on-failure)
 
   cmake -S "$source_dir/tests/compat_consumer" -B "compat-$kind-$config" -G Ninja \
     -DCMAKE_BUILD_TYPE="$config" -DFFTW3_DIR="$prefix/share/hwyfft/compat/cmake"
   cmake --build "compat-$kind-$config"
-  ctest --test-dir "compat-$kind-$config" --output-on-failure
+  (cd "compat-$kind-$config" && ctest --output-on-failure)
 done
 echo "Installation OK: $kind, $*"

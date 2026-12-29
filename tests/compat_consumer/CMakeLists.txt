@@ -1,6 +1,6 @@
 # Finds the compatibility package of an installed hwyFFT:
 #   cmake -DFFTW3_DIR=<prefix>/share/hwyfft/compat/cmake
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.18)
 project(hwyfft_compat_consumer LANGUAGES CXX)
 
 find_package(FFTW3 3.3 REQUIRED)

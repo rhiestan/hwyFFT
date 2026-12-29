@@ -1,5 +1,5 @@
 # hwyFFT: fast Fourier transforms built on Google Highway.
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.18)
 project(hwyfft VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -11,9 +11,16 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
-option(HWYFFT_BUILD_TESTS "Build the unit tests" ${PROJECT_IS_TOP_LEVEL})
+# PROJECT_IS_TOP_LEVEL needs CMake 3.21.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(HWYFFT_IS_TOP_LEVEL ON)
+else()
+  set(HWYFFT_IS_TOP_LEVEL OFF)
+endif()
+
+option(HWYFFT_BUILD_TESTS "Build the unit tests" ${HWYFFT_IS_TOP_LEVEL})
 option(BUILD_SHARED_LIBS "Build hwyfft as a shared library" ON)
-option(HWYFFT_INSTALL "Generate the install target" ${PROJECT_IS_TOP_LEVEL})
+option(HWYFFT_INSTALL "Generate the install target" ${HWYFFT_IS_TOP_LEVEL})
 option(HWYFFT_FFTW3_COMPAT
        "Provide fftw3.h and the FFTW3 CMake package on top of hwyfft" OFF)
 option(HWYFFT_DOWNLOAD_HIGHWAY
@@ -26,7 +33,7 @@ include(GNUInstallDirs)
 
 # Put all executables and DLLs in one directory so that the tests find
 # hwyfft.dll on Windows.
-if(PROJECT_IS_TOP_LEVEL)
+if(HWYFFT_IS_TOP_LEVEL)
   set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
   set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
   set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
@@ -157,7 +164,7 @@ if(HWYFFT_INSTALL)
     if(APPLE)
       string(APPEND HWYFFT_PC_LIBS_PRIVATE " -lc++")
     elseif(NOT MSVC)
-      string(APPEND HWYFFT_PC_LIBS_PRIVATE " -lstdc++ -lm")
+      string(APPEND HWYFFT_PC_LIBS_PRIVATE " -lstdc++ -lm -pthread")
     endif()
   endif()
 

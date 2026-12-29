@@ -30,6 +30,6 @@ cmake -S "$source_dir" -B "$build" -G Ninja \
   "$@"
 cmake --build "$build" -j "$jobs"
 if [ $tests = ON ]; then
-  ctest --test-dir "$build" --output-on-failure -j "$jobs"
+  (cd "$build" && ctest --output-on-failure -j "$jobs")
 fi
 cmake --install "$build" --prefix "install-$kind"

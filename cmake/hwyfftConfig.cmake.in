@@ -5,11 +5,15 @@
 
 @PACKAGE_INIT@
 
+include(CMakeFindDependencyMacro)
+if(NOT @BUILD_SHARED_LIBS@)
+  find_dependency(Threads)
+endif()
+
 # A static hwyFFT built against an installed Highway package needs it at link
 # time. (Otherwise Highway is either inside the shared library or installed
 # with hwyFFT as hwyfft::hwy.)
 if(@HWYFFT_FIND_HWY_PACKAGE@)
-  include(CMakeFindDependencyMacro)
   find_dependency(hwy @HWYFFT_HWY_VERSION@)
 endif()
 
