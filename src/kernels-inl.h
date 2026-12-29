@@ -26,8 +26,13 @@ namespace hn = hwy::HWY_NAMESPACE;
 // ---------------------------------------------------------------------------
 // Vectors of complex numbers
 
+// The constructors are not left to the compiler: those that it generates are
+// not compiled for the SIMD target, and then cannot inline Highway's.
 template <class D>
 struct Complex {
+  HWY_INLINE Complex() {}  // uninitialized
+  HWY_INLINE Complex(hn::Vec<D> real, hn::Vec<D> imag) : re(real), im(imag) {}
+
   hn::Vec<D> re, im;
 };
 
