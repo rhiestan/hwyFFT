@@ -23,8 +23,9 @@ FFTW, and contains no code of FFTW.
 Version 0.1: complete complex transforms, tested for correctness. Speed has
 not been tuned or measured yet; that comes with version 0.2.
 
-**Real transforms (r2c, c2r) are declared but not supported yet**: their
-planning functions return `NULL`.
+**Real transforms (r2c, c2r) do not exist yet** and are not declared, so that
+using them fails when compiling. They will come with FFTW3's names, arguments
+and meaning (`hwyfft_plan_many_dft_r2c` and so on).
 
 ## Use
 
@@ -48,8 +49,7 @@ functions of the same name (see its
 | Function | |
 |----------|-|
 | `plan_many_dft`, `plan_dft_1d`, `plan_dft_2d` | complex transforms |
-| `plan_many_dft_r2c`, `plan_dft_r2c_1d`, `plan_dft_r2c_2d`, `plan_many_dft_c2r`, `plan_dft_c2r_1d`, `plan_dft_c2r_2d` | real transforms (not supported yet) |
-| `execute`, `execute_dft`, `execute_dft_r2c`, `execute_dft_c2r`, `destroy_plan` | |
+| `execute`, `execute_dft`, `destroy_plan` | |
 | `malloc`, `alloc_real`, `alloc_complex`, `free` | aligned memory |
 
 Transforms are unscaled. More about the arguments is in

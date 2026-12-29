@@ -245,34 +245,6 @@ Plan<T>* FromHandle(Handle plan) {
                              sign, flags);                                     \
   }                                                                            \
                                                                                \
-  /* Real transforms are not supported yet. */                                 \
-  extern "C" X##_plan X##_plan_many_dft_r2c(                                   \
-      int, const int*, int, R*, const int*, int, int, X##_complex*,            \
-      const int*, int, int, unsigned) {                                        \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" X##_plan X##_plan_dft_r2c_1d(int, R*, X##_complex*, unsigned) {   \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" X##_plan X##_plan_dft_r2c_2d(int, int, R*, X##_complex*,          \
-                                          unsigned) {                          \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" X##_plan X##_plan_many_dft_c2r(                                   \
-      int, const int*, int, X##_complex*, const int*, int, int, R*,            \
-      const int*, int, int, unsigned) {                                        \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" X##_plan X##_plan_dft_c2r_1d(int, X##_complex*, R*, unsigned) {   \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" X##_plan X##_plan_dft_c2r_2d(int, int, X##_complex*, R*,          \
-                                          unsigned) {                          \
-    return nullptr;                                                            \
-  }                                                                            \
-  extern "C" void X##_execute_dft_r2c(const X##_plan, R*, X##_complex*) {}     \
-  extern "C" void X##_execute_dft_c2r(const X##_plan, X##_complex*, R*) {}     \
-                                                                               \
   extern "C" void X##_execute(const X##_plan plan) {                           \
     if (plan != nullptr) hwyfft::FromHandle<R>(plan)->Execute();               \
   }                                                                            \

@@ -69,23 +69,6 @@ TEST_CASE_TEMPLATE("invalid arguments give no plan", T, float, double) {
   CHECK(rejected(A::Plan1d(8, x, y, F, HWYFFT_WISDOM_ONLY)));
 }
 
-TEST_CASE_TEMPLATE("real transforms are not supported yet", T, float, double) {
-  using A = Api<T>;
-  std::vector<T> real(64);
-  std::vector<T> memory(128);
-  auto* c = reinterpret_cast<typename A::Complex*>(memory.data());
-  T* r = real.data();
-  const int n[2] = {4, 4};
-  CHECK(A::PlanManyR2c(2, n, 1, r, nullptr, 1, 0, c, nullptr, 1, 0, 0) ==
-        nullptr);
-  CHECK(A::PlanR2c1d(4, r, c, 0) == nullptr);
-  CHECK(A::PlanR2c2d(4, 4, r, c, 0) == nullptr);
-  CHECK(A::PlanManyC2r(2, n, 1, c, nullptr, 1, 0, r, nullptr, 1, 0, 0) ==
-        nullptr);
-  CHECK(A::PlanC2r1d(4, c, r, 0) == nullptr);
-  CHECK(A::PlanC2r2d(4, 4, c, r, 0) == nullptr);
-}
-
 TEST_CASE_TEMPLATE("planner flags are accepted", T, float, double) {
   for (const unsigned flags :
        {HWYFFT_MEASURE, HWYFFT_ESTIMATE, HWYFFT_PATIENT, HWYFFT_EXHAUSTIVE,
