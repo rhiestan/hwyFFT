@@ -237,6 +237,9 @@ jobs:
             sde="$SDE_PATH/sde64"
             # SDE attaches to the program it runs.
             sudo sysctl -w kernel.yama.ptrace_scope=0
+            # At random addresses, memory of the program can collide with that
+            # of SDE, which then aborts ("mmap request overlapping").
+            sudo sysctl -w kernel.randomize_va_space=0
           fi
           hwyFFT/.github/scripts/build_and_test.sh static Release \
             -DHWYFFT_SDE="$sde" -DHWYFFT_TEST_TARGETS=AVX3 -DHWYFFT_REQUIRE_TARGETS=ON
