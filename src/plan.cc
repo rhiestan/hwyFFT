@@ -352,11 +352,14 @@ Loop TakeLaneLoop(std::vector<Loop>* loops, size_t lanes) {
 }  // namespace
 
 template <typename T>
-Transform<T> MakeTransform(const std::vector<Loop>& dims, const Loop& batch,
-                           bool backward, size_t lanes) {
+Transform<T> MakeTransform(const std::vector<Loop>& dims,
+                           const std::vector<Loop>& batches, bool backward,
+                           size_t lanes) {
   Transform<T> transform;
   transform.backward = backward;
-  if (batch.n == 0) return transform;
+  for (const Loop& batch : batches) {
+    if (batch.n == 0) return transform;
+  }
 
   // The dimensions to transform. If there is none, one of length 1 copies
   // the data.
@@ -370,7 +373,9 @@ Transform<T> MakeTransform(const std::vector<Loop>& dims, const Loop& batch,
   for (size_t d = lines.size(); d-- > 0;) {
     Pass<T> pass;
     pass.line = lines[d];
-    if (batch.n > 1) pass.outer.push_back(batch);
+    for (const Loop& batch : batches) {
+      if (batch.n > 1) pass.outer.push_back(batch);
+    }
     for (size_t i = 0; i < lines.size(); ++i) {
       if (i != d) pass.outer.push_back(lines[i]);
     }
@@ -403,9 +408,51 @@ Transform<T> MakeTransform(const std::vector<Loop>& dims, const Loop& batch,
   return transform;
 }
 
-template Transform<float> MakeTransform(const std::vector<Loop>&, const Loop&,
-                                        bool, size_t);
-template Transform<double> MakeTransform(const std::vector<Loop>&, const Loop&,
-                                         bool, size_t);
+template <typename T>
+RealPass<T> MakeRealPass(const Loop& line, const std::vector<Loop>& batches,
+                         bool to_real, size_t lanes) {
+  RealPass<T> pass;
+  pass.to_real = to_real;
+  pass.line = line;
+  for (const Loop& batch : batches) {
+    if (batch.n != 1) pass.outer.push_back(batch);
+  }
+  pass.lanes = TakeLaneLoop(&pass.outer, lanes);
+
+  const size_t n = line.n;
+  const size_t length = n % 2 == 0 ? n / 2 : n;
+  TableMaker<T> tables(lanes);
+  pass.single_fft = tables.Single(length);
+  const bool blocks = pass.single_fft == nullptr ||
+                      (pass.lanes.n > lanes / 2 && tables.FitsLanes(length));
+  if (pass.single_fft != nullptr) {
+    pass.max_single = blocks ? lanes / 2 : lanes;
+    pass.work_size = PaddedSize(length, lanes) + pass.single_fft->work_size;
+  }
+  if (blocks) {
+    pass.lane_fft = tables.Lane(length);
+    // Each of the two arrays has room for a spectrum of n / 2 + 1 numbers.
+    pass.work_size =
+        std::max(pass.work_size, tables.LaneWork(length) + 4 * lanes);
+  }
+  if (n % 2 == 0) {
+    const size_t count = n / 4 + 1;
+    pass.twiddles = AlignedArray<T>(2 * count);
+    for (size_t k = 0; k < count; ++k) {
+      StoreRoot(UnitRoot(k, n), pass.twiddles.data() + 2 * k);
+    }
+  }
+  return pass;
+}
+
+template Transform<float> MakeTransform(const std::vector<Loop>&,
+                                        const std::vector<Loop>&, bool, size_t);
+template Transform<double> MakeTransform(const std::vector<Loop>&,
+                                         const std::vector<Loop>&, bool,
+                                         size_t);
+template RealPass<float> MakeRealPass(const Loop&, const std::vector<Loop>&,
+                                      bool, size_t);
+template RealPass<double> MakeRealPass(const Loop&, const std::vector<Loop>&,
+                                       bool, size_t);
 
 }  // namespace hwyfft

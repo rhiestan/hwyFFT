@@ -15,21 +15,29 @@
 template <typename T>
 struct Api;
 
-#define HWYFFT_TEST_API(X, R)                                \
-  template <>                                                \
-  struct Api<R> {                                            \
-    using Complex = X##_complex;                             \
-    using Plan = X##_plan;                                   \
-    static constexpr auto PlanMany = &X##_plan_many_dft;     \
-    static constexpr auto Plan1d = &X##_plan_dft_1d;         \
-    static constexpr auto Plan2d = &X##_plan_dft_2d;         \
-    static constexpr auto Execute = &X##_execute;            \
-    static constexpr auto ExecuteDft = &X##_execute_dft;     \
-    static constexpr auto Destroy = &X##_destroy_plan;       \
-    static constexpr auto Malloc = &X##_malloc;              \
-    static constexpr auto AllocReal = &X##_alloc_real;       \
-    static constexpr auto AllocComplex = &X##_alloc_complex; \
-    static constexpr auto Free = &X##_free;                  \
+#define HWYFFT_TEST_API(X, R)                                   \
+  template <>                                                   \
+  struct Api<R> {                                               \
+    using Complex = X##_complex;                                \
+    using Plan = X##_plan;                                      \
+    static constexpr auto PlanMany = &X##_plan_many_dft;        \
+    static constexpr auto Plan1d = &X##_plan_dft_1d;            \
+    static constexpr auto Plan2d = &X##_plan_dft_2d;            \
+    static constexpr auto Execute = &X##_execute;               \
+    static constexpr auto ExecuteDft = &X##_execute_dft;        \
+    static constexpr auto PlanManyR2c = &X##_plan_many_dft_r2c; \
+    static constexpr auto PlanManyC2r = &X##_plan_many_dft_c2r; \
+    static constexpr auto Plan1dR2c = &X##_plan_dft_r2c_1d;     \
+    static constexpr auto Plan2dR2c = &X##_plan_dft_r2c_2d;     \
+    static constexpr auto Plan1dC2r = &X##_plan_dft_c2r_1d;     \
+    static constexpr auto Plan2dC2r = &X##_plan_dft_c2r_2d;     \
+    static constexpr auto ExecuteR2c = &X##_execute_dft_r2c;    \
+    static constexpr auto ExecuteC2r = &X##_execute_dft_c2r;    \
+    static constexpr auto Destroy = &X##_destroy_plan;          \
+    static constexpr auto Malloc = &X##_malloc;                 \
+    static constexpr auto AllocReal = &X##_alloc_real;          \
+    static constexpr auto AllocComplex = &X##_alloc_complex;    \
+    static constexpr auto Free = &X##_free;                     \
   };
 HWYFFT_TEST_API(hwyfft, double)
 HWYFFT_TEST_API(hwyfftf, float)
@@ -82,7 +90,12 @@ struct Problem {
 template <typename T>
 void CheckProblem(const Problem& problem);
 
-// The largest error seen by CheckProblem.
+// The same for real transforms: r2c with the sign HWYFFT_FORWARD, c2r with
+// HWYFFT_BACKWARD.
+template <typename T>
+void CheckRealProblem(const Problem& problem);
+
+// The largest error seen by CheckProblem and CheckRealProblem.
 template <typename T>
 double& WorstError();
 

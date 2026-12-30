@@ -14,6 +14,7 @@ add_executable(hwyfft_tests
   api_test.cc
   dft_test.cc
   main.cc
+  real_test.cc
   test_util.cc
 )
 target_include_directories(hwyfft_tests SYSTEM PRIVATE "${doctest_SOURCE_DIR}")
@@ -60,7 +61,8 @@ set(HWYFFT_SDE_CPU "-skx" CACHE STRING
 # Parts that run in parallel: test cases by their names; the last part has all
 # others.
 set(_parts batches_f32 batches_f64 single_f32 single_f64 long_f32 long_f64
-           larger layouts rest)
+           larger layouts real_f32
+           real_f64 real_layouts rest)
 set(_filter_batches_f32 "batches of all lengths*<float>")
 set(_filter_batches_f64 "batches of all lengths*<double>")
 set(_filter_single_f32 "single transforms*<float>")
@@ -70,8 +72,13 @@ set(_filter_long_f64 "very long transforms*<double>")
 set(_filter_larger "larger lengths")
 set(_filter_layouts
     "every batch size,strides and distances,two dimensions,nembed")
+set(_filter_real_f32 "real: all lengths*<float>")
+set(_filter_real_f64 "real: all lengths*<double>")
+set(_filter_real_layouts
+    "real: every*,real: strides*,real: several*,real: nembed")
 set(_filter_rest "batches of all lengths*,single transforms*,\
-very long transforms*,${_filter_larger},${_filter_layouts}")
+very long transforms*,${_filter_larger},${_filter_layouts},\
+real: all lengths*,${_filter_real_layouts}")
 
 foreach(target IN LISTS HWYFFT_TEST_TARGETS)
   set(_launcher "")

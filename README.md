@@ -23,10 +23,6 @@ FFTW, and contains no code of FFTW.
 Version 0.1: complete complex transforms, tested for correctness. Speed has
 not been tuned or measured yet; that comes with version 0.2.
 
-**Real transforms (r2c, c2r) do not exist yet** and are not declared, so that
-using them fails when compiling. They will come with FFTW3's names, arguments
-and meaning (`hwyfft_plan_many_dft_r2c` and so on).
-
 ## Use
 
 ```c
@@ -49,7 +45,9 @@ functions of the same name (see its
 | Function | |
 |----------|-|
 | `plan_many_dft`, `plan_dft_1d`, `plan_dft_2d` | complex transforms |
-| `execute`, `execute_dft`, `destroy_plan` | |
+| `plan_many_dft_r2c`, `plan_dft_r2c_1d`, `plan_dft_r2c_2d` | real input |
+| `plan_many_dft_c2r`, `plan_dft_c2r_1d`, `plan_dft_c2r_2d` | real output |
+| `execute`, `execute_dft`, `execute_dft_r2c`, `execute_dft_c2r`, `destroy_plan` | |
 | `malloc`, `alloc_real`, `alloc_complex`, `free` | aligned memory |
 
 Transforms are unscaled. More about the arguments is in
@@ -61,7 +59,8 @@ than FFTW, or does it differently:
 - Planning and destroying plans needs no lock.
 - `execute_dft` takes arrays of any alignment that is valid for the element
   type.
-- Out of place, the input is always preserved.
+- Out of place, the input is always preserved, also by c2r transforms of
+  several dimensions.
 - The planner flags are accepted and make no difference, except that with
   `HWYFFT_WISDOM_ONLY` there is never a plan, because there is no wisdom.
 - Transforms in place may have different layouts for input and output.

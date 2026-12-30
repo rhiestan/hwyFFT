@@ -426,6 +426,7 @@ HWY_INLINE void Transpose(D d, hn::Vec<D>* HWY_RESTRICT v) {
 }
 
 // The part of LoadLines for lines of adjacent elements that fills vectors.
+// `lane` is in units of T here.
 // Returns the number of elements done, a multiple of the number of lanes.
 template <class D, typename T = hn::TFromD<D>>
 HWY_NOINLINE size_t LoadAdjacent(D d, const T* from, ptrdiff_t lane, size_t n,
@@ -444,9 +445,7 @@ HWY_NOINLINE size_t LoadAdjacent(D d, const T* from, ptrdiff_t lane, size_t n,
     }
     for (size_t j = 0; j < count; ++j) {
       hn::Vec<D> a, b;
-      hn::LoadInterleaved2(d,
-                           from + 2 * (static_cast<ptrdiff_t>(j) * lane +
-                                       static_cast<ptrdiff_t>(i)),
+      hn::LoadInterleaved2(d, from + static_cast<ptrdiff_t>(j) * lane + 2 * i,
                            a, b);
       Assign(a, re[j]);
       Assign(b, im[j]);
@@ -482,8 +481,7 @@ HWY_NOINLINE size_t StoreAdjacent(D d, const T* HWY_RESTRICT from, T* to,
     Transpose(d, im);
     for (size_t j = 0; j < count; ++j) {
       hn::StoreInterleaved2(Copy(re[j]), Copy(im[j]), d,
-                            to + 2 * (static_cast<ptrdiff_t>(j) * lane +
-                                      static_cast<ptrdiff_t>(i)));
+                            to + static_cast<ptrdiff_t>(j) * lane + 2 * i);
     }
   }
   return i;
@@ -506,7 +504,7 @@ void LoadLines(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
     return;
   }
   const size_t done =
-      line == 1 ? LoadAdjacent(d, from, lane, n, count, swap, to) : 0;
+      line == 1 ? LoadAdjacent(d, from, 2 * lane, n, count, swap, to) : 0;
   to += 2 * lanes * done;
   for (size_t i = done; i < n; ++i, to += 2 * lanes) {
     const T* row = from + 2 * static_cast<ptrdiff_t>(i) * line;
@@ -534,7 +532,7 @@ void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
     return;
   }
   const size_t done =
-      line == 1 ? StoreAdjacent(d, from, to, lane, n, count, swap) : 0;
+      line == 1 ? StoreAdjacent(d, from, to, 2 * lane, n, count, swap) : 0;
   from += 2 * lanes * done;
   for (size_t i = done; i < n; ++i, from += 2 * lanes) {
     T* row = to + 2 * static_cast<ptrdiff_t>(i) * line;
@@ -701,10 +699,357 @@ void Execute(const Transform<T>& transform, const T* in, T* out, T* work) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// RealPass. All steps are in units of T.
+
+// Loads element j of the real lines into vector j of the work array.
+template <class D, typename T = hn::TFromD<D>>
+void LoadReals(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
+               size_t count, T* HWY_RESTRICT to) {
+  const size_t lanes = hn::Lanes(d);
+  if (lane == 1 && count == lanes) {
+    for (size_t i = 0; i < n; ++i) {
+      hn::Store(hn::LoadU(d, from + static_cast<ptrdiff_t>(i) * line), d,
+                to + i * lanes);
+    }
+    return;
+  }
+  size_t i =
+      line == 1 ? 2 * LoadAdjacent(d, from, lane, n / 2, count, false, to) : 0;
+  for (; i < n; ++i) {
+    const T* row = from + static_cast<ptrdiff_t>(i) * line;
+    for (size_t j = 0; j < count; ++j) {
+      to[i * lanes + j] = row[static_cast<ptrdiff_t>(j) * lane];
+    }
+    for (size_t j = count; j < lanes; ++j) to[i * lanes + j] = T{0};
+  }
+}
+
+// The reverse; with `swap`, vectors 2 i and 2 i + 1 are exchanged. n is even
+// then.
+template <class D, typename T = hn::TFromD<D>>
+void StoreReals(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
+                ptrdiff_t lane, size_t n, size_t count, bool swap) {
+  const size_t lanes = hn::Lanes(d);
+  const size_t flip = swap ? 1 : 0;
+  if (lane == 1 && count == lanes) {
+    for (size_t i = 0; i < n; ++i) {
+      hn::StoreU(hn::Load(d, from + (i ^ flip) * lanes), d,
+                 to + static_cast<ptrdiff_t>(i) * line);
+    }
+    return;
+  }
+  size_t i =
+      line == 1 ? 2 * StoreAdjacent(d, from, to, lane, n / 2, count, swap) : 0;
+  for (; i < n; ++i) {
+    T* row = to + static_cast<ptrdiff_t>(i) * line;
+    for (size_t j = 0; j < count; ++j) {
+      row[static_cast<ptrdiff_t>(j) * lane] = from[(i ^ flip) * lanes + j];
+    }
+  }
+}
+
+// X[k] and conj(X[h-k]) for a = Z[k], b = Z[h-k], w = w^k; see RealPass.
+template <class D>
+HWY_INLINE void SplitPair(D d, const Complex<D>& a, const Complex<D>& b,
+                          const Complex<D>& w, Complex<D>& first,
+                          Complex<D>& last) {
+  const auto half = hn::Set(d, hn::TFromD<D>(0.5));
+  const Complex<D> even(hn::Mul(half, hn::Add(a.re, b.re)),
+                        hn::Mul(half, hn::Sub(a.im, b.im)));
+  const Complex<D> dif(hn::Mul(half, hn::Sub(a.re, b.re)),
+                       hn::Mul(half, hn::Add(a.im, b.im)));
+  const Complex<D> odd = Mul(d, dif, w);
+  first = SubI(d, even, odd);
+  last = AddI(d, even, odd);
+}
+
+// The reverse, without the factor 1/2: Z[k] and conj(Z[h-k]) for a = X[k],
+// b = X[h-k].
+template <class D>
+HWY_INLINE void JoinPair(D d, const Complex<D>& a, const Complex<D>& b,
+                         const Complex<D>& w, Complex<D>& first,
+                         Complex<D>& last) {
+  const Complex<D> sum(hn::Add(a.re, b.re), hn::Sub(a.im, b.im));
+  const Complex<D> dif(hn::Sub(a.re, b.re), hn::Add(a.im, b.im));
+  const Complex<D> odd = Mul(d, dif, Complex<D>(w.re, hn::Neg(w.im)));
+  first = AddI(d, sum, odd);
+  last = SubI(d, sum, odd);
+}
+
+// Does k = 1..h/2 of these for one line of interleaved numbers: `from` and
+// `to` are elements 0, the steps are in units of T.
+template <bool kSplit, class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void SplitOrJoinLine(D d, size_t h, const T* HWY_RESTRICT twiddles,
+                                  const T* HWY_RESTRICT from,
+                                  ptrdiff_t from_step, T* HWY_RESTRICT to,
+                                  ptrdiff_t to_step) {
+  // Vectors of numbers k and, in reverse order, h - k, up to the middle.
+  size_t k = 1;
+  const size_t lanes = hn::Lanes(d);
+  if (from_step == 2 && to_step == 2) {
+    for (; 2 * (k + lanes) <= h + 1; k += lanes) {
+      const size_t mirror = h - k - lanes + 1;
+      Complex<D> a, b, w, first, last;
+      hn::LoadInterleaved2(d, from + 2 * k, a.re, a.im);
+      hn::LoadInterleaved2(d, from + 2 * mirror, b.re, b.im);
+      hn::LoadInterleaved2(d, twiddles + 2 * k, w.re, w.im);
+      const Complex<D> reversed(hn::Reverse(d, b.re), hn::Reverse(d, b.im));
+      if constexpr (kSplit) {
+        SplitPair(d, a, reversed, w, first, last);
+      } else {
+        JoinPair(d, a, reversed, w, first, last);
+      }
+      hn::StoreInterleaved2(first.re, first.im, d, to + 2 * k);
+      hn::StoreInterleaved2(hn::Reverse(d, last.re),
+                            hn::Reverse(d, hn::Neg(last.im)), d,
+                            to + 2 * mirror);
+    }
+  }
+  using D1 = hn::CappedTag<T, 1>;
+  const D1 d1;
+  for (; k <= h / 2; ++k) {
+    const T* a = from + static_cast<ptrdiff_t>(k) * from_step;
+    const T* b = from + static_cast<ptrdiff_t>(h - k) * from_step;
+    Complex<D1> first, last;
+    if constexpr (kSplit) {
+      SplitPair(d1, SetPair(d1, a), SetPair(d1, b),
+                SetPair(d1, twiddles + 2 * k), first, last);
+    } else {
+      JoinPair(d1, SetPair(d1, a), SetPair(d1, b),
+               SetPair(d1, twiddles + 2 * k), first, last);
+    }
+    T* to_first = to + static_cast<ptrdiff_t>(k) * to_step;
+    T* to_last = to + static_cast<ptrdiff_t>(h - k) * to_step;
+    to_first[0] = hn::GetLane(first.re);
+    to_first[1] = hn::GetLane(first.im);
+    to_last[0] = hn::GetLane(last.re);
+    to_last[1] = -hn::GetLane(last.im);
+  }
+}
+
+// The spectrum X of real lines of length 2 h from the transform Z of the
+// complex ones, h >= 1; see RealPass.
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void SplitSpectrum(D d, size_t h, const T* HWY_RESTRICT twiddles,
+                                const T* HWY_RESTRICT z, T* HWY_RESTRICT x) {
+  const Complex<D> z0 = LoadPair(d, z, 0);
+  StorePair(d, Complex<D>(hn::Add(z0.re, z0.im), hn::Zero(d)), x, 0);
+  StorePair(d, Complex<D>(hn::Sub(z0.re, z0.im), hn::Zero(d)), x, h);
+  for (size_t k = 1; k <= h / 2; ++k) {
+    Complex<D> first, last;
+    SplitPair(d, LoadPair(d, z, k), LoadPair(d, z, h - k),
+              SetPair(d, twiddles + 2 * k), first, last);
+    StorePair(d, first, x, k);
+    StorePair(d, Complex<D>(last.re, hn::Neg(last.im)), x, h - k);
+  }
+}
+
+// The reverse, without the factor 1/2 and with the real and imaginary parts
+// of Z swapped, for a backward transform.
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void JoinSpectrum(D d, size_t h, const T* HWY_RESTRICT twiddles,
+                               const T* HWY_RESTRICT x, T* HWY_RESTRICT z) {
+  const auto x0 = LoadPair(d, x, 0).re;
+  const auto xh = LoadPair(d, x, h).re;
+  StorePair(d, Complex<D>(hn::Sub(x0, xh), hn::Add(x0, xh)), z, 0);
+  for (size_t k = 1; k <= h / 2; ++k) {
+    Complex<D> first, last;
+    JoinPair(d, LoadPair(d, x, k), LoadPair(d, x, h - k),
+             SetPair(d, twiddles + 2 * k), first, last);
+    StorePair(d, Complex<D>(first.im, first.re), z, k);
+    StorePair(d, Complex<D>(hn::Neg(last.im), last.re), z, h - k);
+  }
+}
+
+// A block of `count` <= lanes real lines to their spectra.
+template <class D, typename T = hn::TFromD<D>>
+void RunRealToComplex(D d, const RealPass<T>& pass, const T* in, T* out,
+                      size_t count, T* x) {
+  const size_t lanes = hn::Lanes(d);
+  const size_t n = pass.line.n;
+  T* y = x + 2 * lanes * (pass.lane_fft->work_length + 1);
+  LoadReals(d, in, pass.line.in, pass.lanes.in, n, count, x);
+  if (n % 2 != 0) {
+    // From the last one on, so that none is overwritten before it is read.
+    for (size_t i = n; i-- > 0;) {
+      StorePair(d, Complex<D>(hn::Load(d, x + i * lanes), hn::Zero(d)), x, i);
+    }
+  }
+  T* z = RunLaneFft(d, *pass.lane_fft, x, y);
+  if (n % 2 != 0) {
+    hn::Store(hn::Zero(d), d, z + lanes);  // the sum of real numbers
+  } else {
+    T* spectrum = z == x ? y : x;
+    SplitSpectrum(d, n / 2, pass.twiddles.data(), z, spectrum);
+    z = spectrum;
+  }
+  StoreLines(d, z, out, pass.line.out / 2, pass.lanes.out / 2, n / 2 + 1, count,
+             false);
+}
+
+template <class D, typename T = hn::TFromD<D>>
+void RunComplexToReal(D d, const RealPass<T>& pass, const T* in, T* out,
+                      size_t count, T* x) {
+  const size_t lanes = hn::Lanes(d);
+  const size_t n = pass.line.n;
+  T* y = x + 2 * lanes * (pass.lane_fft->work_length + 1);
+  if (n % 2 == 0) {
+    LoadLines(d, in, pass.line.in / 2, pass.lanes.in / 2, n / 2 + 1, count,
+              false, y);
+    JoinSpectrum(d, n / 2, pass.twiddles.data(), y, x);
+    const T* z = RunLaneFft(d, *pass.lane_fft, x, y);
+    StoreReals(d, z, out, pass.line.out, pass.lanes.out, n, count, true);
+    return;
+  }
+  // The whole spectrum, with the real and imaginary parts swapped.
+  LoadLines(d, in, pass.line.in / 2, pass.lanes.in / 2, n / 2 + 1, count, true,
+            x);
+  hn::Store(hn::Zero(d), d, x);
+  for (size_t k = 1; k <= n / 2; ++k) {
+    const Complex<D> v = LoadPair(d, x, k);
+    StorePair(d, Complex<D>(hn::Neg(v.re), v.im), x, n - k);
+  }
+  T* z = RunLaneFft(d, *pass.lane_fft, x, y);
+  for (size_t i = 0; i < n; ++i) {
+    hn::Store(hn::Load(d, z + (2 * i + 1) * lanes), d, z + i * lanes);
+  }
+  StoreReals(d, z, out, pass.line.out, pass.lanes.out, n, count, false);
+}
+
+// The same for one line, with a SingleFft.
+template <class D, typename T = hn::TFromD<D>>
+void RunSingleRealToComplex(D d, const RealPass<T>& pass, const T* in, T* out,
+                            T* z) {
+  const size_t n = pass.line.n;
+  const ptrdiff_t in_step = pass.line.in;
+  const ptrdiff_t out_step = pass.line.out;
+  T* work = z + PaddedSize(pass.single_fft->n, hn::Lanes(d));
+  const auto element = [=](size_t k) {
+    return out + static_cast<ptrdiff_t>(k) * out_step;
+  };
+  if (n % 2 != 0) {
+    for (size_t i = 0; i < n; ++i) {
+      z[2 * i] = in[static_cast<ptrdiff_t>(i) * in_step];
+      z[2 * i + 1] = T{0};
+    }
+    RunSingleFft(d, *pass.single_fft, z, 1, z, 1, false, work);
+    z[1] = T{0};
+    for (size_t k = 0; k <= n / 2; ++k) {
+      T* to = element(k);
+      to[0] = z[2 * k];
+      to[1] = z[2 * k + 1];
+    }
+    return;
+  }
+  if (in_step == 1) {
+    RunSingleFft(d, *pass.single_fft, in, 1, z, 1, false, work);
+  } else {
+    for (size_t i = 0; i < n; ++i) {
+      z[i] = in[static_cast<ptrdiff_t>(i) * in_step];
+    }
+    RunSingleFft(d, *pass.single_fft, z, 1, z, 1, false, work);
+  }
+  // As in SplitSpectrum.
+  const size_t h = n / 2;
+  const T* HWY_RESTRICT twiddles = pass.twiddles.data();
+  T* first = element(0);
+  T* last = element(h);
+  first[0] = z[0] + z[1];
+  first[1] = T{0};
+  last[0] = z[0] - z[1];
+  last[1] = T{0};
+  SplitOrJoinLine<true>(d, h, twiddles, z, 2, out, out_step);
+}
+
+template <class D, typename T = hn::TFromD<D>>
+void RunSingleComplexToReal(D d, const RealPass<T>& pass, const T* in, T* out,
+                            T* z) {
+  const size_t n = pass.line.n;
+  const ptrdiff_t in_step = pass.line.in;
+  const ptrdiff_t out_step = pass.line.out;
+  T* work = z + PaddedSize(pass.single_fft->n, hn::Lanes(d));
+  const auto element = [=](size_t k) {
+    return in + static_cast<ptrdiff_t>(k) * in_step;
+  };
+  if (n % 2 != 0) {
+    z[0] = element(0)[0];
+    z[1] = T{0};
+    for (size_t k = 1; k <= n / 2; ++k) {
+      const T* from = element(k);
+      z[2 * k] = from[0];
+      z[2 * k + 1] = from[1];
+      z[2 * (n - k)] = from[0];
+      z[2 * (n - k) + 1] = -from[1];
+    }
+    RunSingleFft(d, *pass.single_fft, z, 1, z, 1, true, work);
+    for (size_t i = 0; i < n; ++i) {
+      out[static_cast<ptrdiff_t>(i) * out_step] = z[2 * i];
+    }
+    return;
+  }
+  // As in JoinSpectrum, but without swapping.
+  const size_t h = n / 2;
+  const T* HWY_RESTRICT twiddles = pass.twiddles.data();
+  z[0] = element(0)[0] + element(h)[0];
+  z[1] = element(0)[0] - element(h)[0];
+  SplitOrJoinLine<false>(d, h, twiddles, in, in_step, z, 2);
+  if (out_step == 1) {
+    RunSingleFft(d, *pass.single_fft, z, 1, out, 1, true, work);
+    return;
+  }
+  RunSingleFft(d, *pass.single_fft, z, 1, z, 1, true, work);
+  for (size_t i = 0; i < n; ++i) {
+    out[static_cast<ptrdiff_t>(i) * out_step] = z[i];
+  }
+}
+
+// The outer loops of the pass, from number `level` on.
+template <class D, typename T = hn::TFromD<D>>
+void RunRealLoops(D d, const RealPass<T>& pass, size_t level, const T* in,
+                  T* out, T* work) {
+  if (level < pass.outer.size()) {
+    const Loop& loop = pass.outer[level];
+    for (size_t i = 0; i < loop.n; ++i) {
+      RunRealLoops(d, pass, level + 1, in + static_cast<ptrdiff_t>(i) * loop.in,
+                   out + static_cast<ptrdiff_t>(i) * loop.out, work);
+    }
+    return;
+  }
+  const size_t lanes = hn::Lanes(d);
+  for (size_t j = 0; j < pass.lanes.n; j += lanes) {
+    const size_t count = std::min(lanes, pass.lanes.n - j);
+    const T* from = in + static_cast<ptrdiff_t>(j) * pass.lanes.in;
+    T* to = out + static_cast<ptrdiff_t>(j) * pass.lanes.out;
+    if (count > pass.max_single) {
+      if (pass.to_real) {
+        RunComplexToReal(d, pass, from, to, count, work);
+      } else {
+        RunRealToComplex(d, pass, from, to, count, work);
+      }
+      continue;
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (pass.to_real) {
+        RunSingleComplexToReal(d, pass, from, to, work);
+      } else {
+        RunSingleRealToComplex(d, pass, from, to, work);
+      }
+      from += pass.lanes.in;
+      to += pass.lanes.out;
+    }
+  }
+}
+
+template <typename T>
+void ExecuteReal(const RealPass<T>& pass, const T* in, T* out, T* work) {
+  RunRealLoops(hn::ScalableTag<T>(), pass, 0, in, out, work);
+}
+
 template <typename T>
 const Kernels<T>* GetKernels() {
   static const Kernels<T> kernels = {hn::Lanes(hn::ScalableTag<T>()),
-                                     &Execute<T>};
+                                     &Execute<T>, &ExecuteReal<T>};
   return &kernels;
 }
 

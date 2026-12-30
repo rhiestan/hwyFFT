@@ -281,3 +281,205 @@ void CheckProblem(const Problem& p) {
 }
 template void CheckProblem<float>(const Problem&);
 template void CheckProblem<double>(const Problem&);
+
+namespace {
+
+// Real input for transforms with the lengths n and its whole spectrum.
+const Reference& GetRealReference(const std::vector<int>& n, int which) {
+  static std::map<std::pair<std::vector<int>, int>, Reference> references;
+  Reference& r = references[{n, which}];
+  if (!r.input.empty()) return r;
+  const size_t size = Product(n);
+  Random random(size + 2000003u * static_cast<unsigned>(which + 1));
+  for (size_t i = 0; i < size; ++i) r.input.push_back({{random(), 0.0}, {}});
+  r.output = r.input;
+  size_t step = 1;
+  for (size_t d = n.size(); d-- > 0;) {
+    const size_t length = static_cast<size_t>(n[d]);
+    for (size_t i = 0; i < size; ++i) {
+      if (i / step % length == 0) DirectDft(&r.output[i], length, step);
+    }
+    step *= length;
+  }
+  return r;
+}
+
+// Like TestArray, but of real numbers.
+template <typename T>
+struct RealTestArray {
+  RealTestArray(size_t size, size_t offset)
+      : base(Api<T>::AllocReal(size + offset)),
+        data(base + offset),
+        count(size) {
+    REQUIRE(base != nullptr);
+    std::fill(data, data + count, TestArray<T>::kFill);
+  }
+  ~RealTestArray() { Api<T>::Free(base); }
+  RealTestArray(const RealTestArray&) = delete;
+  RealTestArray& operator=(const RealTestArray&) = delete;
+  std::vector<T> Contents() const { return {data, data + count}; }
+
+  T* base;
+  T* data;
+  size_t count;
+};
+
+}  // namespace
+
+template <typename T>
+void CheckRealProblem(const Problem& p) {
+  using Complex = typename Api<T>::Complex;
+  const bool to_real = p.sign == HWYFFT_BACKWARD;
+  const std::string description = (to_real ? "c2r, " : "r2c, ") + Describe(p);
+  CAPTURE(description);
+
+  std::vector<int> half_n = p.n;
+  half_n.back() = p.n.back() / 2 + 1;
+  Layout real_layout = to_real ? p.out : p.in;
+  const Layout& complex_layout = to_real ? p.in : p.out;
+  const bool real_default = real_layout.nembed.empty();
+  if (p.in_place && real_default) {
+    real_layout.nembed = p.n;
+    real_layout.nembed.back() = 2 * half_n.back();
+  }
+  const Indexer real(p.n, p.howmany, real_layout);
+  const Indexer complex(half_n, p.howmany, complex_layout);
+  const size_t real_size = Product(p.n);
+  const size_t half_size = Product(half_n);
+
+  // In units of T. In place, the origins must be at the same place.
+  size_t real_shift = 0;
+  size_t complex_shift = 0;
+  if (p.in_place) {
+    const size_t a = static_cast<size_t>(real.origin);
+    const size_t b = 2 * static_cast<size_t>(complex.origin);
+    real_shift = std::max(a, b) - a;
+    complex_shift = std::max(a, b) - b;
+  }
+  const size_t real_total = real.size + real_shift;
+  const size_t complex_total = 2 * complex.size + complex_shift;
+  const size_t both = std::max(real_total, complex_total);
+
+  const auto run = [&](size_t offset, bool other_arrays) {
+    RealTestArray<T> x(p.in_place ? both
+                       : to_real  ? complex_total
+                                  : real_total,
+                       offset);
+    RealTestArray<T> separate(p.in_place ? 1
+                              : to_real  ? real_total
+                                         : complex_total,
+                              offset);
+    RealTestArray<T>& y = p.in_place ? x : separate;
+    T* real_data = to_real ? y.data : x.data;
+    T* complex_data = to_real ? x.data : y.data;
+    T* real_pointer = real_data + real_shift + static_cast<size_t>(real.origin);
+    Complex* complex_pointer = reinterpret_cast<Complex*>(
+        complex_data + complex_shift + 2 * static_cast<size_t>(complex.origin));
+
+    // For execute_dft, the plan is made for other arrays, of which only the
+    // addresses matter.
+    std::vector<T> dummy(2);
+    T* plan_real = other_arrays ? dummy.data() : real_pointer;
+    Complex* plan_complex =
+        other_arrays
+            ? reinterpret_cast<Complex*>(dummy.data() + (p.in_place ? 0 : 1))
+            : complex_pointer;
+    const int rank = static_cast<int>(p.n.size());
+    const int* real_nembed = real_default ? nullptr : real_layout.nembed.data();
+    const int* complex_nembed =
+        complex_layout.nembed.empty() ? nullptr : complex_layout.nembed.data();
+    const auto plan =
+        to_real
+            ? Api<T>::PlanManyC2r(rank, p.n.data(), p.howmany, plan_complex,
+                                  complex_nembed, complex_layout.stride,
+                                  complex.dist, plan_real, real_nembed,
+                                  real_layout.stride, real.dist, p.flags)
+            : Api<T>::PlanManyR2c(rank, p.n.data(), p.howmany, plan_real,
+                                  real_nembed, real_layout.stride, real.dist,
+                                  plan_complex, complex_nembed,
+                                  complex_layout.stride, complex.dist, p.flags);
+    REQUIRE(plan != nullptr);
+    for (const RealTestArray<T>* array : {&x, &y}) {
+      CHECK(array->Contents() ==
+            std::vector<T>(array->count, TestArray<T>::kFill));
+    }
+
+    const auto real_at = [&](size_t i, int k) {
+      return real(i, k) + real_shift;
+    };
+    const auto complex_at = [&](size_t i, int k) {
+      return 2 * complex(i, k) + complex_shift;
+    };
+    const auto factor = [](int k) {
+      return static_cast<double>(1 << (k % 3)) * (k % 2 == 0 ? 1.0 : -1.0);
+    };
+    // The number of the element of the whole spectrum for one of the half.
+    const auto whole = [&](size_t i) {
+      const size_t row = static_cast<size_t>(half_n.back());
+      return i / row * static_cast<size_t>(p.n.back()) + i % row;
+    };
+    for (int k = 0; k < p.howmany; ++k) {
+      const Reference& reference = GetRealReference(p.n, k % 2);
+      if (to_real) {
+        for (size_t i = 0; i < half_size; ++i) {
+          const ComplexDD& z = reference.output[whole(i)];
+          T* to = x.data + complex_at(i, k);
+          to[0] = static_cast<T>(factor(k) * z.re.hi);
+          to[1] = static_cast<T>(factor(k) * z.im.hi);
+        }
+        // Must be ignored.
+        x.data[complex_at(0, k) + 1] = T(77);
+      } else {
+        for (size_t i = 0; i < real_size; ++i) {
+          x.data[real_at(i, k)] =
+              static_cast<T>(factor(k) * reference.input[i].re.hi);
+        }
+      }
+    }
+    std::vector<T> expected = y.Contents();
+    const std::vector<T> input = x.Contents();
+    if (!other_arrays) {
+      Api<T>::Execute(plan);
+    } else if (to_real) {
+      Api<T>::ExecuteC2r(plan, complex_pointer, real_pointer);
+    } else {
+      Api<T>::ExecuteR2c(plan, real_pointer, complex_pointer);
+    }
+
+    for (int k = 0; k < p.howmany; ++k) {
+      const Reference& reference = GetRealReference(p.n, k % 2);
+      double error = 0.0;
+      double norm = 0.0;
+      const auto compare = [&](double value, size_t position) {
+        const double e = static_cast<double>(y.data[position]) - value;
+        error += e * e;
+        norm += value * value;
+        expected[position] = y.data[position];
+      };
+      if (to_real) {
+        const double scale = factor(k) * static_cast<double>(real_size);
+        for (size_t i = 0; i < real_size; ++i) {
+          compare(scale * reference.input[i].re.hi, real_at(i, k));
+        }
+      } else {
+        for (size_t i = 0; i < half_size; ++i) {
+          const ComplexDD& z = reference.output[whole(i)];
+          compare(factor(k) * z.re.hi, complex_at(i, k));
+          compare(factor(k) * z.im.hi, complex_at(i, k) + 1);
+        }
+        // The sum of real numbers; in more dimensions there may be rounding.
+        if (p.n.size() == 1) CHECK(y.data[complex_at(0, k) + 1] == T(0));
+      }
+      const double relative = sqrt(error / norm) / ErrorUnit<T>(real_size);
+      CHECK_MESSAGE(relative < kMaxError, "transform ", k, " of the batch");
+      WorstError<T>() = std::max(WorstError<T>(), relative);
+    }
+    CHECK_MESSAGE(y.Contents() == expected, "written outside of the output");
+    if (&x != &y) CHECK_MESSAGE(x.Contents() == input, "input modified");
+    Api<T>::Destroy(plan);
+  };
+  run(p.offset, false);
+  run(p.offset + 1, true);
+}
+template void CheckRealProblem<float>(const Problem&);
+template void CheckRealProblem<double>(const Problem&);

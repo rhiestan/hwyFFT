@@ -102,35 +102,64 @@ typedef struct hwyfftf_plan_s* hwyfftf_plan;
  *   Memory from malloc, alloc_real and alloc_complex is aligned for SIMD and
  *   released with free. They return NULL if there is not enough memory.
  *
- * Real transforms (r2c, c2r) do not exist in this version and are not
- * declared, so that using them fails when compiling. Their names are reserved:
- * plan_many_dft_r2c, plan_dft_r2c_1d, plan_dft_r2c_2d, execute_dft_r2c and the
- * same with c2r will have the arguments and the meaning of FFTW3's.
+ * Real transforms
+ *   r2c transforms real input forward, c2r is the backward transform to real
+ *   output. Of the last dimension, with n numbers, the complex array only has
+ *   the first n / 2 + 1; the others are the complex conjugates of these. n is
+ *   always the size of the real array. Strides, distances and nembed are in
+ *   units of the elements of the array that they are for.
+ *
+ *   In place, the real array needs lines of 2 * (n / 2 + 1) numbers, and that
+ *   is also what nembed NULL means then for its last dimension. c2r ignores
+ *   the imaginary parts that are zero for the spectrum of a real line. Like
+ *   all other transforms, c2r preserves its input when it is out of place,
+ *   with any number of dimensions.
  */
 
 /* Declares the interface for one precision; X is the prefix, R the real
  * type. */
-#define HWYFFT_DECLARE_API(X, R)                                             \
-  HWYFFT_API X##_plan X##_plan_many_dft(                                     \
-      int rank, const int* n, int howmany, X##_complex* in,                  \
-      const int* inembed, int istride, int idist, X##_complex* out,          \
-      const int* onembed, int ostride, int odist, int sign, unsigned flags); \
-  HWYFFT_API X##_plan X##_plan_dft_1d(                                       \
-      int n, X##_complex* in, X##_complex* out, int sign, unsigned flags);   \
-  HWYFFT_API X##_plan X##_plan_dft_2d(int n0, int n1, X##_complex* in,       \
-                                      X##_complex* out, int sign,            \
-                                      unsigned flags);                       \
-                                                                             \
-  HWYFFT_API void X##_execute(const X##_plan plan);                          \
-  HWYFFT_API void X##_execute_dft(const X##_plan plan, X##_complex* in,      \
-                                  X##_complex* out);                         \
-  /* Does nothing for NULL. */                                               \
-  HWYFFT_API void X##_destroy_plan(X##_plan plan);                           \
-                                                                             \
-  /* n bytes, n reals, n complex numbers. free(NULL) does nothing. */        \
-  HWYFFT_API void* X##_malloc(size_t n);                                     \
-  HWYFFT_API R* X##_alloc_real(size_t n);                                    \
-  HWYFFT_API X##_complex* X##_alloc_complex(size_t n);                       \
+#define HWYFFT_DECLARE_API(X, R)                                              \
+  HWYFFT_API X##_plan X##_plan_many_dft(                                      \
+      int rank, const int* n, int howmany, X##_complex* in,                   \
+      const int* inembed, int istride, int idist, X##_complex* out,           \
+      const int* onembed, int ostride, int odist, int sign, unsigned flags);  \
+  HWYFFT_API X##_plan X##_plan_dft_1d(                                        \
+      int n, X##_complex* in, X##_complex* out, int sign, unsigned flags);    \
+  HWYFFT_API X##_plan X##_plan_dft_2d(int n0, int n1, X##_complex* in,        \
+                                      X##_complex* out, int sign,             \
+                                      unsigned flags);                        \
+                                                                              \
+  HWYFFT_API X##_plan X##_plan_many_dft_r2c(                                  \
+      int rank, const int* n, int howmany, R* in, const int* inembed,         \
+      int istride, int idist, X##_complex* out, const int* onembed,           \
+      int ostride, int odist, unsigned flags);                                \
+  HWYFFT_API X##_plan X##_plan_dft_r2c_1d(int n, R* in, X##_complex* out,     \
+                                          unsigned flags);                    \
+  HWYFFT_API X##_plan X##_plan_dft_r2c_2d(int n0, int n1, R* in,              \
+                                          X##_complex* out, unsigned flags);  \
+  HWYFFT_API X##_plan X##_plan_many_dft_c2r(                                  \
+      int rank, const int* n, int howmany, X##_complex* in,                   \
+      const int* inembed, int istride, int idist, R* out, const int* onembed, \
+      int ostride, int odist, unsigned flags);                                \
+  HWYFFT_API X##_plan X##_plan_dft_c2r_1d(int n, X##_complex* in, R* out,     \
+                                          unsigned flags);                    \
+  HWYFFT_API X##_plan X##_plan_dft_c2r_2d(int n0, int n1, X##_complex* in,    \
+                                          R* out, unsigned flags);            \
+                                                                              \
+  HWYFFT_API void X##_execute(const X##_plan plan);                           \
+  HWYFFT_API void X##_execute_dft(const X##_plan plan, X##_complex* in,       \
+                                  X##_complex* out);                          \
+  HWYFFT_API void X##_execute_dft_r2c(const X##_plan plan, R* in,             \
+                                      X##_complex* out);                      \
+  HWYFFT_API void X##_execute_dft_c2r(const X##_plan plan, X##_complex* in,   \
+                                      R* out);                                \
+  /* Does nothing for NULL. */                                                \
+  HWYFFT_API void X##_destroy_plan(X##_plan plan);                            \
+                                                                              \
+  /* n bytes, n reals, n complex numbers. free(NULL) does nothing. */         \
+  HWYFFT_API void* X##_malloc(size_t n);                                      \
+  HWYFFT_API R* X##_alloc_real(size_t n);                                     \
+  HWYFFT_API X##_complex* X##_alloc_complex(size_t n);                        \
   HWYFFT_API void X##_free(void* p)
 
 HWYFFT_DECLARE_API(hwyfft, double);

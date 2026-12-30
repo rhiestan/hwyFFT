@@ -16,6 +16,9 @@
 // split into n = n1 * n2, it becomes transforms of n2 lines of length n1 and
 // of n1 lines of length n2, which use the lanes again.
 //
+// Real transforms do the last dimension with a RealPass, which uses the same
+// transforms of lines, and the others with a Transform of the complex numbers.
+//
 // Only forward transforms are implemented. Swapping the real and imaginary
 // parts of the input and of the output gives the backward transform.
 #ifndef HWYFFT_SRC_PLAN_H_
@@ -134,11 +137,37 @@ struct Transform {
   size_t work_size = 0;  // in units of T
 };
 
+// Transforms between real lines of length n and the first n / 2 + 1 numbers of
+// their spectra; the others are the conjugates of these.
+//
+// Even n: elements 2 j and 2 j + 1 are the real and imaginary parts of a
+// complex line of length n / 2, from whose transform Z the spectrum is
+//   X[k] = (Z[k] + conj(Z[n/2-k])) / 2 - i w^k (Z[k] - conj(Z[n/2-k])) / 2
+// with w = exp(-2 pi i / n), and the other way round. Odd n: a complex
+// transform of length n.
+//
+// All steps here are in units of T: twice the usual ones for complex numbers.
+template <typename T>
+struct RealPass {
+  bool to_real = false;  // c2r
+  Loop line;             // n is the length of the real lines
+  Loop lanes;
+  std::vector<Loop> outer;
+  // Of length n / 2 or n; as in Pass.
+  std::shared_ptr<const LaneFft<T>> lane_fft;
+  std::shared_ptr<const SingleFft<T>> single_fft;
+  size_t max_single = 0;
+  // Even n: interleaved w^k for k <= n / 4.
+  AlignedArray<T> twiddles;
+  size_t work_size = 0;  // in units of T
+};
+
 // The functions of one SIMD target, chosen when a plan is made.
 template <typename T>
 struct Kernels {
   size_t lanes;
   void (*execute)(const Transform<T>& transform, const T* in, T* out, T* work);
+  void (*execute_real)(const RealPass<T>& pass, const T* in, T* out, T* work);
 };
 
 // The kernels of the best target of this CPU, or of the target named by the
@@ -148,10 +177,16 @@ template <typename T>
 const Kernels<T>* ChooseKernels();
 
 // Adds the passes for dimensions with the loops `dims` (outermost first),
-// each repeated over all others and `batch`. Throws std::bad_alloc.
+// each repeated over all others and `batches`. Throws std::bad_alloc.
 template <typename T>
-Transform<T> MakeTransform(const std::vector<Loop>& dims, const Loop& batch,
-                           bool backward, size_t lanes);
+Transform<T> MakeTransform(const std::vector<Loop>& dims,
+                           const std::vector<Loop>& batches, bool backward,
+                           size_t lanes);
+
+// `line`, `batches`: with steps in units of T. Throws std::bad_alloc.
+template <typename T>
+RealPass<T> MakeRealPass(const Loop& line, const std::vector<Loop>& batches,
+                         bool to_real, size_t lanes);
 
 }  // namespace hwyfft
 
