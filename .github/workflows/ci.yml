@@ -234,11 +234,12 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             sde="$(cygpath -m "$SDE_PATH")/sde.exe"
           else
-            sde="$SDE_PATH/sde64"
+            sde="$PWD/hwyFFT/.github/scripts/sde.sh"
             # SDE attaches to the program it runs.
             sudo sysctl -w kernel.yama.ptrace_scope=0
             # At random addresses, memory of the program can collide with that
-            # of SDE, which then aborts ("mmap request overlapping").
+            # of SDE, which then aborts ("mmap request overlapping"). This makes
+            # it rare; sde.sh handles the rest.
             sudo sysctl -w kernel.randomize_va_space=0
           fi
           hwyFFT/.github/scripts/build_and_test.sh static Release \
