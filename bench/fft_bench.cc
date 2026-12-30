@@ -1,6 +1,6 @@
 // Compares the speed of hwyFFT with other libraries, on one thread:
 //
-//   hwyfft_bench [--set=NAME] [--time=SECONDS] [NAME=LIBRARY ...]
+//   hwyfft_bench [--set=NAME] [--time=SECONDS] [--no-kiss] [NAME=LIBRARY ...]
 //
 // LIBRARY is a shared library with the FFTW3 interface, e.g.
 // mkl=.../mkl_rt.2.dll. NAME of a set is part of the name of one, e.g. n101.
@@ -166,6 +166,7 @@ double Seconds(const std::function<void()>& run, size_t repeat) {
 
 int main(int argc, char** argv) {
   std::string set;
+  bool with_kiss = true;
   double time = 0.25;  // for each library and case
   std::vector<Library> libraries = {HwyFft()};
   for (int i = 1; i < argc; ++i) {
@@ -175,6 +176,8 @@ int main(int argc, char** argv) {
       set = arg.substr(6);
     } else if (arg.rfind("--time=", 0) == 0) {
       time = atof(arg.c_str() + 7);
+    } else if (arg == "--no-kiss") {
+      with_kiss = false;
     } else if (equal == std::string::npos || arg[0] == '-') {
       fprintf(stderr, "Unknown argument: %s\n", argv[i]);
       return 1;
@@ -200,7 +203,9 @@ int main(int argc, char** argv) {
     }
   }
 #ifdef HWYFFT_BENCH_KISSFFT
-  libraries.push_back(KissFft());
+  if (with_kiss) libraries.push_back(KissFft());
+#else
+  (void)with_kiss;
 #endif
 
   // The rate is the usual one for FFTs, with 5 N log2 N operations.
@@ -238,7 +243,7 @@ int main(int argc, char** argv) {
     }
     memset(data, 0, size * (c.is_float ? 4 : 8));
     // Alternating between the libraries spreads disturbances evenly.
-    constexpr int kRounds = 10;
+    constexpr int kRounds = 40;
     for (int round = -1; round < kRounds; ++round) {
       for (size_t i = 0; i < runs.size(); ++i) {
         if (!runs[i]) continue;

@@ -281,6 +281,13 @@ class TableMaker {
     return LaneWork(n) <= kMaxLaneBytes / sizeof(T);
   }
 
+  // Whether blocks of lanes of length n are slow for the L1 cache: they do not
+  // fit, and with a large power of 2 their parts compete for the same places.
+  bool LanesConflict(size_t n) const {
+    return n % 256 == 0 && HasDirectKernels(n) &&
+           LaneWork(n) * sizeof(T) > size_t{64} * 1024;
+  }
+
  private:
   std::unique_ptr<SingleFft<T>> MakeSingle(size_t n) {
     auto fft = std::make_unique<SingleFft<T>>();
@@ -378,8 +385,10 @@ Transform<T> MakeTransform(const std::vector<Loop>& dims, const Loop& batch,
     // is left over, or everything, line by line.
     const size_t n = pass.line.n;
     pass.single_fft = tables.Single(n);
+    const bool adjacent = pass.line.in == 1 && pass.line.out == 1;
     const bool blocks = pass.single_fft == nullptr ||
-                        (pass.lanes.n > lanes / 2 && tables.FitsLanes(n));
+                        (pass.lanes.n > lanes / 2 && tables.FitsLanes(n) &&
+                         !(adjacent && tables.LanesConflict(n)));
     if (pass.single_fft != nullptr) {
       pass.max_single = blocks ? lanes / 2 : lanes;
       transform.work_size =

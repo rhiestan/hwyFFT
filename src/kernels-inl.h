@@ -137,6 +137,51 @@ HWY_INLINE void Butterfly4(D d, Complex<D>* HWY_RESTRICT a, const T*) {
   a[3] = AddI(d, dif02, dif13);
 }
 
+template <class D, typename T>
+HWY_INLINE void Butterfly3(D d, Complex<D>* HWY_RESTRICT a,
+                           const T* HWY_RESTRICT roots) {
+  const auto c = hn::Set(d, roots[0]);
+  const auto s = hn::Set(d, roots[1]);
+  const Complex<D> a0 = a[0];
+  const Complex<D> sum = Add(d, a[1], a[2]);
+  const Complex<D> dif = Sub(d, a[1], a[2]);
+  const Complex<D> even(hn::MulAdd(c, sum.re, a0.re),
+                        hn::MulAdd(c, sum.im, a0.im));
+  const Complex<D> odd(hn::Mul(s, dif.re), hn::Mul(s, dif.im));
+  a[0] = Add(d, a0, sum);
+  a[1] = SubI(d, even, odd);
+  a[2] = AddI(d, even, odd);
+}
+
+template <class D, typename T>
+HWY_INLINE void Butterfly5(D d, Complex<D>* HWY_RESTRICT a,
+                           const T* HWY_RESTRICT roots) {
+  const auto c1 = hn::Set(d, roots[0]);
+  const auto s1 = hn::Set(d, roots[1]);
+  const auto c2 = hn::Set(d, roots[2]);
+  const auto s2 = hn::Set(d, roots[3]);
+  const Complex<D> a0 = a[0];
+  const Complex<D> sum1 = Add(d, a[1], a[4]);
+  const Complex<D> dif1 = Sub(d, a[1], a[4]);
+  const Complex<D> sum2 = Add(d, a[2], a[3]);
+  const Complex<D> dif2 = Sub(d, a[2], a[3]);
+  const Complex<D> even1(
+      hn::MulAdd(c2, sum2.re, hn::MulAdd(c1, sum1.re, a0.re)),
+      hn::MulAdd(c2, sum2.im, hn::MulAdd(c1, sum1.im, a0.im)));
+  const Complex<D> even2(
+      hn::MulAdd(c1, sum2.re, hn::MulAdd(c2, sum1.re, a0.re)),
+      hn::MulAdd(c1, sum2.im, hn::MulAdd(c2, sum1.im, a0.im)));
+  const Complex<D> odd1(hn::MulAdd(s2, dif2.re, hn::Mul(s1, dif1.re)),
+                        hn::MulAdd(s2, dif2.im, hn::Mul(s1, dif1.im)));
+  const Complex<D> odd2(hn::NegMulAdd(s1, dif2.re, hn::Mul(s2, dif1.re)),
+                        hn::NegMulAdd(s1, dif2.im, hn::Mul(s2, dif1.im)));
+  a[0] = Add(d, a0, Add(d, sum1, sum2));
+  a[1] = SubI(d, even1, odd1);
+  a[2] = SubI(d, even2, odd2);
+  a[3] = AddI(d, even2, odd2);
+  a[4] = AddI(d, even1, odd1);
+}
+
 // Any odd radix, by the definition, but with inputs j and radix - j combined.
 // `roots` is Stage::roots.
 template <class D, typename T>
@@ -174,8 +219,12 @@ HWY_INLINE void Butterfly(D d, size_t radix, Complex<D>* HWY_RESTRICT a,
                           const T* HWY_RESTRICT roots) {
   if constexpr (kRadix == 2) {
     Butterfly2(d, a, roots);
+  } else if constexpr (kRadix == 3) {
+    Butterfly3(d, a, roots);
   } else if constexpr (kRadix == 4) {
     Butterfly4(d, a, roots);
+  } else if constexpr (kRadix == 5) {
+    Butterfly5(d, a, roots);
   } else {
     // The constant lets the compiler unroll the loops.
     ButterflyOdd(d, kRadix != 0 ? kRadix : radix, a, roots);
@@ -444,21 +493,21 @@ template <class D, typename T = hn::TFromD<D>>
 void LoadLines(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
                size_t count, bool swap, T* HWY_RESTRICT to) {
   const size_t lanes = hn::Lanes(d);
+  const size_t re = swap ? lanes : 0;
+  const size_t im = swap ? 0 : lanes;
   if (lane == 1 && count == lanes) {
-    for (size_t i = 0; i < n; ++i) {
-      Complex<D> v;
-      hn::LoadInterleaved2(d, from + 2 * static_cast<ptrdiff_t>(i) * line, v.re,
-                           v.im);
-      if (swap) std::swap(v.re, v.im);
-      StorePair(d, v, to, i);
+    for (size_t i = 0; i < n; ++i, to += 2 * lanes) {
+      hn::Vec<D> a, b;
+      hn::LoadInterleaved2(d, from + 2 * static_cast<ptrdiff_t>(i) * line, a,
+                           b);
+      hn::Store(a, d, to + re);
+      hn::Store(b, d, to + im);
     }
     return;
   }
   const size_t done =
       line == 1 ? LoadAdjacent(d, from, lane, n, count, swap, to) : 0;
   to += 2 * lanes * done;
-  const size_t re = swap ? lanes : 0;
-  const size_t im = swap ? 0 : lanes;
   for (size_t i = done; i < n; ++i, to += 2 * lanes) {
     const T* row = from + 2 * static_cast<ptrdiff_t>(i) * line;
     for (size_t j = 0; j < count; ++j) {
@@ -475,11 +524,11 @@ template <class D, typename T = hn::TFromD<D>>
 void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
                 ptrdiff_t lane, size_t n, size_t count, bool swap) {
   const size_t lanes = hn::Lanes(d);
+  const size_t re = swap ? lanes : 0;
+  const size_t im = swap ? 0 : lanes;
   if (lane == 1 && count == lanes) {
-    for (size_t i = 0; i < n; ++i) {
-      Complex<D> v = LoadPair(d, from, i);
-      if (swap) std::swap(v.re, v.im);
-      hn::StoreInterleaved2(v.re, v.im, d,
+    for (size_t i = 0; i < n; ++i, from += 2 * lanes) {
+      hn::StoreInterleaved2(hn::Load(d, from + re), hn::Load(d, from + im), d,
                             to + 2 * static_cast<ptrdiff_t>(i) * line);
     }
     return;
@@ -487,8 +536,6 @@ void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
   const size_t done =
       line == 1 ? StoreAdjacent(d, from, to, lane, n, count, swap) : 0;
   from += 2 * lanes * done;
-  const size_t re = swap ? lanes : 0;
-  const size_t im = swap ? 0 : lanes;
   for (size_t i = done; i < n; ++i, from += 2 * lanes) {
     T* row = to + 2 * static_cast<ptrdiff_t>(i) * line;
     for (size_t j = 0; j < count; ++j) {
