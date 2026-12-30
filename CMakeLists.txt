@@ -19,6 +19,7 @@ else()
 endif()
 
 option(HWYFFT_BUILD_TESTS "Build the unit tests" ${HWYFFT_IS_TOP_LEVEL})
+option(HWYFFT_BUILD_BENCHMARKS "Build the benchmarks" OFF)
 option(BUILD_SHARED_LIBS "Build hwyfft as a shared library" ON)
 option(HWYFFT_INSTALL "Generate the install target" ${HWYFFT_IS_TOP_LEVEL})
 option(HWYFFT_FFTW3_COMPAT
@@ -112,6 +113,10 @@ add_subdirectory(src)
 if(HWYFFT_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
+endif()
+
+if(HWYFFT_BUILD_BENCHMARKS)
+  add_subdirectory(bench)
 endif()
 
 # ---------------------------------------------------------------------------
