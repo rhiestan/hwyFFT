@@ -22,6 +22,7 @@
 #define HWYFFT_SRC_PLAN_H_
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include <memory>
 #include <vector>
@@ -31,7 +32,7 @@
 namespace hwyfft {
 
 // Lengths whose prime factors are at most this use the direct kernels, all
-// others Bluestein's algorithm.
+// others Rader's or Bluestein's algorithm.
 constexpr size_t kMaxDirectPrime = 31;
 
 // One pass of the Stockham algorithm, decimation in frequency: `s`
@@ -66,6 +67,13 @@ struct LaneFft {
   std::unique_ptr<LaneFft> convolution;
   AlignedArray<T> chirp;     // interleaved c[k], k < n
   AlignedArray<T> spectrum;  // transform of conj(c), divided by its length
+
+  // Rader's algorithm if `order` is not empty, for primes n. With a generator
+  // g of the multiplicative group modulo n and w = exp(-2 pi i / n),
+  //   X[g^-q] = x[0] + sum_r x[g^r] w^(g^-(q - r)),
+  // a cyclic convolution of the length n - 1 = convolution->n. `order` has g^r
+  // mod n; `spectrum` is the transform of w^(g^-r), divided by its length.
+  std::vector<uint32_t> order;
 };
 
 // The size of an array of n complex numbers in the scratch of a SingleFft, in
@@ -87,6 +95,9 @@ struct SingleFft {
   // exp(-2 pi i j k / n) for columns j < n2 and k < n1, as vector pairs: for
   // each block of adjacent columns, for each k.
   AlignedArray<T> twiddles;
+  // The rows are kept as blocks of vector pairs, one row in each lane; this is
+  // the distance of the blocks, in vector pairs.
+  size_t row_stride = 0;
 
   // Bluestein's algorithm, as in LaneFft.
   std::unique_ptr<SingleFft> convolution;

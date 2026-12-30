@@ -1,6 +1,7 @@
 // The transforms for one SIMD target; see plan.h for how they fit together.
 // Included once per target by kernels_f32.cc and kernels_f64.cc.
 #include <stddef.h>
+#include <stdint.h>
 
 #include <algorithm>
 #include <utility>
@@ -236,9 +237,46 @@ void RunAnyStage(D d, const Stage<T>& stage, const T* HWY_RESTRICT x,
   }
 }
 
+template <class D, typename T = hn::TFromD<D>>
+T* RunLaneFft(D d, const LaneFft<T>& fft, T* x, T* y);
+
+// RunLaneFft for Rader's algorithm.
+template <class D, typename T = hn::TFromD<D>>
+T* RunRader(D d, const LaneFft<T>& fft, T* x, T* y) {
+  const LaneFft<T>& convolution = *fft.convolution;
+  const size_t m = convolution.n;
+  const uint32_t* HWY_RESTRICT order = fft.order.data();
+  const T* HWY_RESTRICT spectrum = fft.spectrum.data();
+  const Complex<D> x0 = LoadPair(d, x, 0);
+  for (size_t q = 0; q < m; ++q) StorePair(d, LoadPair(d, x, order[q]), y, q);
+  T* z = RunLaneFft(d, convolution, y, x);
+  // Element 0 is the sum of all inputs but x0. Adding x0 to element 0 of the
+  // product adds it to all outputs.
+  const Complex<D> sum = LoadPair(d, z, 0);
+  const Complex<D> total = Add(d, x0, sum);
+  const Complex<D> first = Add(d, Mul(d, sum, SetPair(d, spectrum)), x0);
+  StorePair(d, Complex<D>(first.im, first.re), z, 0);
+  // Backward: with the real and imaginary parts swapped before and after.
+  for (size_t k = 1; k < m; ++k) {
+    const Complex<D> v =
+        Mul(d, LoadPair(d, z, k), SetPair(d, spectrum + 2 * k));
+    StorePair(d, Complex<D>(v.im, v.re), z, k);
+  }
+  T* other = z == x ? y : x;
+  z = RunLaneFft(d, convolution, z, other);
+  other = z == x ? y : x;
+  StorePair(d, total, other, 0);
+  // Output q is element g^-q, which is input (m - q) mod m.
+  for (size_t q = 0; q < m; ++q) {
+    const Complex<D> v = LoadPair(d, z, q);
+    StorePair(d, Complex<D>(v.im, v.re), other, order[q == 0 ? 0 : m - q]);
+  }
+  return other;
+}
+
 // Transforms the lines in the work array x, with y as a second one. Returns
 // the array with the result, which is one of the two.
-template <class D, typename T = hn::TFromD<D>>
+template <class D, typename T>
 T* RunLaneFft(D d, const LaneFft<T>& fft, T* x, T* y) {
   if (fft.convolution == nullptr) {
     for (const Stage<T>& stage : fft.stages) {
@@ -247,6 +285,7 @@ T* RunLaneFft(D d, const LaneFft<T>& fft, T* x, T* y) {
     }
     return x;
   }
+  if (!fft.order.empty()) return RunRader(d, fft, x, y);
 
   const LaneFft<T>& convolution = *fft.convolution;
   const T* HWY_RESTRICT chirp = fft.chirp.data();
@@ -278,6 +317,129 @@ T* RunLaneFft(D d, const LaneFft<T>& fft, T* x, T* y) {
 // numbers; `count` <= lanes is the number of lines. `swap` swaps the real and
 // imaginary parts.
 
+// Transposes the matrix of the vectors v[0..lanes).
+template <class D, typename T = hn::TFromD<D>>
+HWY_INLINE void Transpose(D d, hn::Vec<D>* HWY_RESTRICT v) {
+  constexpr size_t kLanes = HWY_MAX_LANES_D(D);
+  constexpr size_t kInBlock = 16 / sizeof(T);
+  constexpr size_t kBlocks = kLanes / kInBlock;
+  // Within the blocks of 16 bytes.
+  for (size_t i = 0; i < kLanes; i += kInBlock) {
+    if constexpr (kInBlock == 2) {
+      const auto lower = hn::InterleaveLower(d, Copy(v[i]), Copy(v[i + 1]));
+      const auto upper = hn::InterleaveUpper(d, Copy(v[i]), Copy(v[i + 1]));
+      Assign(lower, v[i]);
+      Assign(upper, v[i + 1]);
+    } else {
+      const hn::Repartition<double, D> dd;
+      const auto a =
+          hn::BitCast(dd, hn::InterleaveLower(d, Copy(v[i]), Copy(v[i + 1])));
+      const auto b =
+          hn::BitCast(dd, hn::InterleaveUpper(d, Copy(v[i]), Copy(v[i + 1])));
+      const auto c = hn::BitCast(
+          dd, hn::InterleaveLower(d, Copy(v[i + 2]), Copy(v[i + 3])));
+      const auto e = hn::BitCast(
+          dd, hn::InterleaveUpper(d, Copy(v[i + 2]), Copy(v[i + 3])));
+      Assign(hn::BitCast(d, hn::InterleaveLower(dd, a, c)), v[i]);
+      Assign(hn::BitCast(d, hn::InterleaveUpper(dd, a, c)), v[i + 1]);
+      Assign(hn::BitCast(d, hn::InterleaveLower(dd, b, e)), v[i + 2]);
+      Assign(hn::BitCast(d, hn::InterleaveUpper(dd, b, e)), v[i + 3]);
+    }
+  }
+  // Then the blocks.
+  static_assert(kBlocks == 1 || kBlocks == 2 || kBlocks == 4);
+  if constexpr (kBlocks == 2) {
+    for (size_t i = 0; i < kInBlock; ++i) {
+      const auto even =
+          hn::InterleaveEvenBlocks(d, Copy(v[i]), Copy(v[i + kInBlock]));
+      const auto odd =
+          hn::InterleaveOddBlocks(d, Copy(v[i]), Copy(v[i + kInBlock]));
+      Assign(even, v[i]);
+      Assign(odd, v[i + kInBlock]);
+    }
+  } else if constexpr (kBlocks == 4) {
+    for (size_t i = 0; i < kInBlock; ++i) {
+      hn::Vec<D>* HWY_RESTRICT w = v + i;
+      const auto even0 =
+          hn::InterleaveEvenBlocks(d, Copy(w[0]), Copy(w[kInBlock]));
+      const auto odd0 =
+          hn::InterleaveOddBlocks(d, Copy(w[0]), Copy(w[kInBlock]));
+      const auto even1 = hn::InterleaveEvenBlocks(d, Copy(w[2 * kInBlock]),
+                                                  Copy(w[3 * kInBlock]));
+      const auto odd1 = hn::InterleaveOddBlocks(d, Copy(w[2 * kInBlock]),
+                                                Copy(w[3 * kInBlock]));
+      Assign(hn::ConcatLowerLower(d, even1, even0), w[0]);
+      Assign(hn::ConcatLowerLower(d, odd1, odd0), w[kInBlock]);
+      Assign(hn::ConcatUpperUpper(d, even1, even0), w[2 * kInBlock]);
+      Assign(hn::ConcatUpperUpper(d, odd1, odd0), w[3 * kInBlock]);
+    }
+  }
+}
+
+// The part of LoadLines for lines of adjacent elements that fills vectors.
+// Returns the number of elements done, a multiple of the number of lanes.
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE size_t LoadAdjacent(D d, const T* from, ptrdiff_t lane, size_t n,
+                                 size_t count, bool swap, T* HWY_RESTRICT to) {
+  constexpr size_t kLanes = HWY_MAX_LANES_D(D);
+  hn::Vec<D> re[kLanes];
+  hn::Vec<D> im[kLanes];
+  const size_t re_offset = swap ? kLanes : 0;
+  const size_t im_offset = kLanes - re_offset;
+  size_t i = 0;
+  for (; i + kLanes <= n; i += kLanes) {
+    // The unused lanes must not cause slow or invalid operations.
+    for (size_t j = count; j < kLanes; ++j) {
+      Assign(hn::Zero(d), re[j]);
+      Assign(hn::Zero(d), im[j]);
+    }
+    for (size_t j = 0; j < count; ++j) {
+      hn::Vec<D> a, b;
+      hn::LoadInterleaved2(d,
+                           from + 2 * (static_cast<ptrdiff_t>(j) * lane +
+                                       static_cast<ptrdiff_t>(i)),
+                           a, b);
+      Assign(a, re[j]);
+      Assign(b, im[j]);
+    }
+    Transpose(d, re);
+    Transpose(d, im);
+    for (size_t k = 0; k < kLanes; ++k) {
+      T* pair = to + 2 * (i + k) * kLanes;
+      hn::Store(Copy(re[k]), d, pair + re_offset);
+      hn::Store(Copy(im[k]), d, pair + im_offset);
+    }
+  }
+  return i;
+}
+
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE size_t StoreAdjacent(D d, const T* HWY_RESTRICT from, T* to,
+                                  ptrdiff_t lane, size_t n, size_t count,
+                                  bool swap) {
+  constexpr size_t kLanes = HWY_MAX_LANES_D(D);
+  hn::Vec<D> re[kLanes];
+  hn::Vec<D> im[kLanes];
+  const size_t re_offset = swap ? kLanes : 0;
+  const size_t im_offset = kLanes - re_offset;
+  size_t i = 0;
+  for (; i + kLanes <= n; i += kLanes) {
+    for (size_t k = 0; k < kLanes; ++k) {
+      const T* pair = from + 2 * (i + k) * kLanes;
+      Assign(hn::Load(d, pair + re_offset), re[k]);
+      Assign(hn::Load(d, pair + im_offset), im[k]);
+    }
+    Transpose(d, re);
+    Transpose(d, im);
+    for (size_t j = 0; j < count; ++j) {
+      hn::StoreInterleaved2(Copy(re[j]), Copy(im[j]), d,
+                            to + 2 * (static_cast<ptrdiff_t>(j) * lane +
+                                      static_cast<ptrdiff_t>(i)));
+    }
+  }
+  return i;
+}
+
 template <class D, typename T = hn::TFromD<D>>
 void LoadLines(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
                size_t count, bool swap, T* HWY_RESTRICT to) {
@@ -292,9 +454,12 @@ void LoadLines(D d, const T* from, ptrdiff_t line, ptrdiff_t lane, size_t n,
     }
     return;
   }
+  const size_t done =
+      line == 1 ? LoadAdjacent(d, from, lane, n, count, swap, to) : 0;
+  to += 2 * lanes * done;
   const size_t re = swap ? lanes : 0;
   const size_t im = swap ? 0 : lanes;
-  for (size_t i = 0; i < n; ++i, to += 2 * lanes) {
+  for (size_t i = done; i < n; ++i, to += 2 * lanes) {
     const T* row = from + 2 * static_cast<ptrdiff_t>(i) * line;
     for (size_t j = 0; j < count; ++j) {
       const T* z = row + 2 * static_cast<ptrdiff_t>(j) * lane;
@@ -319,9 +484,12 @@ void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
     }
     return;
   }
+  const size_t done =
+      line == 1 ? StoreAdjacent(d, from, to, lane, n, count, swap) : 0;
+  from += 2 * lanes * done;
   const size_t re = swap ? lanes : 0;
   const size_t im = swap ? 0 : lanes;
-  for (size_t i = 0; i < n; ++i, from += 2 * lanes) {
+  for (size_t i = done; i < n; ++i, from += 2 * lanes) {
     T* row = to + 2 * static_cast<ptrdiff_t>(i) * line;
     for (size_t j = 0; j < count; ++j) {
       T* z = row + 2 * static_cast<ptrdiff_t>(j) * lane;
@@ -333,6 +501,36 @@ void StoreLines(D d, const T* HWY_RESTRICT from, T* to, ptrdiff_t line,
 
 // ---------------------------------------------------------------------------
 // SingleFft
+
+// Multiplies the transforms of a block of columns by `twiddles` and transposes
+// them into the blocks of rows, of which `rows` is the first.
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void StoreRows(D d, const T* HWY_RESTRICT columns,
+                            const T* HWY_RESTRICT twiddles, size_t n1,
+                            size_t count, size_t row_stride,
+                            T* HWY_RESTRICT rows) {
+  constexpr size_t kLanes = HWY_MAX_LANES_D(D);
+  hn::Vec<D> re[kLanes];
+  hn::Vec<D> im[kLanes];
+  for (size_t k = 0; k < n1; k += kLanes, rows += row_stride) {
+    for (size_t i = 0; i < kLanes; ++i) {
+      if (k + i < n1) {
+        const Complex<D> v =
+            Mul(d, LoadPair(d, columns, k + i), LoadPair(d, twiddles, k + i));
+        Assign(v.re, re[i]);
+        Assign(v.im, im[i]);
+      } else {
+        Assign(hn::Zero(d), re[i]);
+        Assign(hn::Zero(d), im[i]);
+      }
+    }
+    Transpose(d, re);
+    Transpose(d, im);
+    for (size_t j = 0; j < count; ++j) {
+      StorePair(d, Complex<D>(re[j], im[j]), rows, j);
+    }
+  }
+}
 
 // `in` and `out` may be the same with the same step. `work` has
 // fft.work_size elements.
@@ -379,29 +577,24 @@ void RunSingleFft(D d, const SingleFft<T>& fft, const T* in, ptrdiff_t in_step,
   // Element (k, l) of the result is element k + n1 l of the transform.
   const size_t n1 = fft.columns->n;
   const size_t n2 = fft.rows->n;
-  const ptrdiff_t row = static_cast<ptrdiff_t>(n2);
-  T* matrix = work;
-  T* x = work + PaddedSize(fft.n, lanes);
+  const size_t row_blocks = (n1 + lanes - 1) / lanes;
+  const size_t row_stride = 2 * lanes * fft.row_stride;
+  T* rows = work;
+  T* x = work + row_blocks * row_stride;
+  T* y = x + 2 * lanes * fft.columns->work_length;
   const T* HWY_RESTRICT twiddles = fft.twiddles.data();
-  {
-    T* y = x + 2 * lanes * fft.columns->work_length;
-    for (size_t j = 0; j < n2; j += lanes) {
-      const size_t count = std::min(lanes, n2 - j);
-      LoadLines(d, in + 2 * static_cast<ptrdiff_t>(j) * in_step, row * in_step,
-                in_step, n1, count, swap, x);
-      T* z = RunLaneFft(d, *fft.columns, x, y);
-      for (size_t k = 0; k < n1; ++k) {
-        StorePair(d, Mul(d, LoadPair(d, z, k), LoadPair(d, twiddles, k)), z, k);
-      }
-      twiddles += 2 * lanes * n1;
-      StoreLines(d, z, matrix + 2 * j, row, 1, n1, count, false);
-    }
+  for (size_t j = 0; j < n2; j += lanes) {
+    const size_t count = std::min(lanes, n2 - j);
+    LoadLines(d, in + 2 * static_cast<ptrdiff_t>(j) * in_step,
+              static_cast<ptrdiff_t>(n2) * in_step, in_step, n1, count, swap,
+              x);
+    const T* z = RunLaneFft(d, *fft.columns, x, y);
+    StoreRows(d, z, twiddles, n1, count, row_stride, rows + 2 * lanes * j);
+    twiddles += 2 * lanes * n1;
   }
-  T* y = x + 2 * lanes * fft.rows->work_length;
-  for (size_t k = 0; k < n1; k += lanes) {
+  for (size_t k = 0; k < n1; k += lanes, rows += row_stride) {
     const size_t count = std::min(lanes, n1 - k);
-    LoadLines(d, matrix + 2 * k * n2, 1, row, n2, count, false, x);
-    const T* z = RunLaneFft(d, *fft.rows, x, y);
+    const T* z = RunLaneFft(d, *fft.rows, rows, x);
     StoreLines(d, z, out + 2 * static_cast<ptrdiff_t>(k) * out_step,
                static_cast<ptrdiff_t>(n1) * out_step, out_step, n2, count,
                swap);

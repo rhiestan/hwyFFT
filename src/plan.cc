@@ -157,9 +157,68 @@ Stage<T> MakeStage(size_t radix, size_t m, size_t s) {
   return stage;
 }
 
+// About the time of a direct transform of length n, in arbitrary units.
+double DirectCost(size_t n) {
+  double cost = 0.0;
+  for (const size_t p : PrimeFactors(n)) {
+    cost += p == 2 ? 1.0 : 0.5 + 0.6 * static_cast<double>(p);
+  }
+  return cost * static_cast<double>(n);
+}
+
+// Whether Rader's algorithm is the best one for n, without direct kernels.
+bool UseRader(size_t n) {
+  return n <= UINT32_MAX && PrimeFactors(n).size() == 1 &&
+         HasDirectKernels(n - 1) &&
+         DirectCost(n - 1) < DirectCost(NextFastLength(2 * n - 1));
+}
+
 // LaneFft::work_length for the length n.
 size_t LaneWorkLength(size_t n) {
-  return HasDirectKernels(n) ? n : NextFastLength(2 * n - 1);
+  return HasDirectKernels(n) || UseRader(n) ? n : NextFastLength(2 * n - 1);
+}
+
+// The smallest generator of the multiplicative group modulo the prime n.
+uint64_t Generator(uint64_t n) {
+  const auto power = [n](uint64_t base, uint64_t exponent) {
+    uint64_t result = 1;
+    for (; exponent != 0; exponent /= 2) {
+      if (exponent % 2 != 0) result = result * base % n;
+      base = base * base % n;
+    }
+    return result;
+  };
+  const std::vector<size_t> factors = PrimeFactors(static_cast<size_t>(n - 1));
+  for (uint64_t g = 2;; ++g) {
+    if (std::none_of(factors.begin(), factors.end(),
+                     [&](size_t p) { return power(g, (n - 1) / p) == 1; })) {
+      return g;
+    }
+  }
+}
+
+// The tables of Rader's algorithm for the prime n.
+template <typename T>
+void MakeRader(size_t n, LaneFft<T>* fft) {
+  const size_t m = n - 1;
+  const uint64_t g = Generator(n);
+  fft->order.resize(m);
+  uint64_t power = 1;
+  for (size_t r = 0; r < m; ++r) {
+    fft->order[r] = static_cast<uint32_t>(power);
+    power = power * g % n;
+  }
+  std::vector<Root> filter(m);
+  const double scale = 1.0 / static_cast<double>(m);
+  for (size_t r = 0; r < m; ++r) {
+    const Root w = UnitRoot(fft->order[r == 0 ? 0 : m - r], n);
+    filter[r] = {w.re * scale, w.im * scale};
+  }
+  filter = TransformForTables(std::move(filter));
+  fft->spectrum = AlignedArray<T>(2 * m);
+  for (size_t k = 0; k < m; ++k) {
+    StoreRoot(filter[k], fft->spectrum.data() + 2 * k);
+  }
 }
 
 template <typename T>
@@ -168,11 +227,17 @@ std::unique_ptr<LaneFft<T>> MakeLaneFft(size_t n) {
   fft->n = n;
   fft->work_length = LaneWorkLength(n);
   if (!HasDirectKernels(n)) {
+    if (UseRader(n)) {
+      fft->convolution = MakeLaneFft<T>(n - 1);
+      MakeRader(n, fft.get());
+      return fft;
+    }
     fft->convolution = MakeLaneFft<T>(fft->work_length);
     MakeChirp(n, fft->convolution->n, &fft->chirp, &fft->spectrum);
     return fft;
   }
-  // Pairs of factors 2 become radix 4.
+  // Pairs of factors 2 become radix 4. (Radix 8 is slower: its many streams of
+  // data compete for the same places in the cache.)
   std::vector<size_t> radices = PrimeFactors(n);
   const size_t twos =
       static_cast<size_t>(std::count(radices.begin(), radices.end(), 2));
@@ -234,8 +299,11 @@ class TableMaker {
     }
     fft->columns = Lane(n1);
     fft->rows = Lane(n2);
-    fft->work_size =
-        PaddedSize(n, lanes_) + std::max(LaneWork(n1), LaneWork(n2));
+    // With the odd number of extra vector pairs, equal positions in different
+    // blocks do not compete for the same places in the cache.
+    fft->row_stride = (fft->rows->work_length | 1) + 2;
+    fft->work_size = (n1 + lanes_ - 1) / lanes_ * fft->row_stride * 2 * lanes_ +
+                     std::max(LaneWork(n1), LaneWork(n2) / 2);
     const size_t blocks = (n2 + lanes_ - 1) / lanes_;
     fft->twiddles = AlignedArray<T>(blocks * n1 * 2 * lanes_);
     T* to = fft->twiddles.data();
