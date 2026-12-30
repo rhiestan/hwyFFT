@@ -26,12 +26,36 @@ namespace hn = hwy::HWY_NAMESPACE;
 // ---------------------------------------------------------------------------
 // Vectors of complex numbers
 
+// Assigns whole vectors. MSVC copies structs, also those of Highway, in parts
+// of 16 bytes; loading them as one vector then has to wait for the parts, which
+// made everything several times slower.
+template <class V>
+HWY_INLINE void Assign(const V& from, V& to) {
+#if HWY_COMPILER_MSVC && !HWY_COMPILER_CLANGCL && HWY_TARGET <= HWY_SSE2
+  to.raw = from.raw;
+#else
+  to = from;
+#endif
+}
+
 // The constructors are not left to the compiler: those that it generates are
 // not compiled for the SIMD target, and then cannot inline Highway's.
 template <class D>
 struct Complex {
   HWY_INLINE Complex() {}  // uninitialized
-  HWY_INLINE Complex(hn::Vec<D> real, hn::Vec<D> imag) : re(real), im(imag) {}
+  HWY_INLINE Complex(const hn::Vec<D>& real, const hn::Vec<D>& imag) {
+    Assign(real, re);
+    Assign(imag, im);
+  }
+  HWY_INLINE Complex(const Complex& other) {
+    Assign(other.re, re);
+    Assign(other.im, im);
+  }
+  HWY_INLINE Complex& operator=(const Complex& other) {
+    Assign(other.re, re);
+    Assign(other.im, im);
+    return *this;
+  }
 
   hn::Vec<D> re, im;
 };
