@@ -64,8 +64,9 @@ than FFTW, or does it differently:
 - The planner flags are accepted and make no difference, except that with
   `HWYFFT_WISDOM_ONLY` there is never a plan, because there is no wisdom.
 - Transforms in place may have different layouts for input and output.
-- Invalid or unsupported arguments give a `NULL` plan. These include layouts
-  that put several outputs into the same place.
+- Invalid or unsupported arguments give a `NULL` plan. These include an output
+  stride or distance of 0 and an `nembed` smaller than the length. Other
+  layouts whose outputs overlap are not detected; their results are undefined.
 
 There is no interface for wisdom, for threads, for the guru and the
 real-to-real transforms, or for Fortran.
@@ -188,6 +189,10 @@ mean square error must be below `eps * log2(N)`; so far it is less than 0.6
 times that.
 
 Every SIMD target is tested, AVX-512 in Intel's emulator SDE.
+
+[plan_fuzzer.cc](tests/fuzz/plan_fuzzer.cc) is a libFuzzer target for the
+planning and execution functions. It is not part of the build; how to compile
+it is described there.
 
 ## License
 
