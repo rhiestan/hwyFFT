@@ -20,8 +20,8 @@ FFTW, and contains no code of FFTW.
 
 ## Status
 
-Version 0.1: complete complex transforms, tested for correctness. Speed has
-not been tuned or measured yet; that comes with version 0.2.
+Version 0.2: complex and real transforms, tuned for x86-64 with AVX2. Speed has
+not been measured on ARM64 or with AVX-512.
 
 ## Use
 
@@ -90,11 +90,12 @@ cmake --install build --prefix <prefix>
 | `HWYFFT_BUILD_TESTS` | `ON` | (`OFF` as a subproject) |
 | `HWYFFT_INSTALL` | `ON` | (`OFF` as a subproject) |
 | `HWYFFT_WERROR` | `OFF` | warnings are errors |
+| `HWYFFT_BUILD_BENCHMARKS` | `OFF` | build `hwyfft_bench` |
 
 Then, in the project that uses it:
 
 ```cmake
-find_package(hwyfft 0.1 REQUIRED)
+find_package(hwyfft 0.2 REQUIRED)
 target_link_libraries(my_app PRIVATE hwyfft::hwyfft)
 ```
 
@@ -142,10 +143,36 @@ The environment variable `HWYFFT_TARGET` selects one target by Highway's name
 (`SSE2`, `SSE4`, `AVX2`, `AVX3`, `NEON`, ...), for tests. If it is not
 available, there are no plans.
 
+## Speed
+
+Microseconds, lower is better: forward, in place, one thread, on an AMD Ryzen 9
+5950X (AVX2) under Windows. MKL is version 2025.3, and may be faster on Intel
+CPUs. KissFFT 131.1.0 was compiled with clang-cl like the first column.
+
+| Transform | hwyFFT, clang-cl | hwyFFT, MSVC | MKL | KissFFT |
+|-----------|-----------------:|-------------:|----:|--------:|
+| double, 101, batch of 3 | 1.13 | 1.47 | 2.97 | 29.2 |
+| double, 101, batch of 11 | 3.58 | 4.51 | 10.8 | 105 |
+| double, 1000 | 2.19 | 3.08 | 2.47 | 7.42 |
+| double, 1024 | 2.01 | 2.57 | 2.03 | 7.06 |
+| double, 10000 | 23.8 | 31.3 | 34.5 | 98.2 |
+| double, 100000 | 302 | 418 | 458 | 2205 |
+| double, 524288 | 3382 | 3868 | 2717 | 21047 |
+| double, 1000000 | 7399 | 8683 | 9803 | 47928 |
+| float, 1024, batch of 64 | 60.4 | 81.7 | 61.1 | 407 |
+| float, 500 x 500 | 460 | 633 | 785 | 3494 |
+| float, 509 x 509 | 1691 | 1993 | 2717 | 230095 |
+| float, 512 x 512 | 619 | 731 | 878 | 4939 |
+
+The columns of hwyFFT come from separate runs on a computer that was also doing
+other work, so differences of 10 % mean little; MKL's times are those
+of the run with clang-cl. `hwyfft_bench` in [bench](bench) makes these measurements.
+
 ## Algorithms
 
 A Stockham FFT with radix 4, 2, 3, 5, 7 and the other primes up to 31, and
-Bluestein's algorithm for lengths with larger prime factors. SIMD vectors hold
+the algorithms of Rader or Bluestein for lengths with larger prime factors.
+Real transforms of even length use a complex one of half the length. SIMD vectors hold
 the same element of several transforms: of a batch, of the columns of a
 multi-dimensional transform, or of the parts of a long single transform, which
 is split into two factors. [plan.h](src/plan.h) describes how it fits
@@ -157,8 +184,8 @@ The tests compare the results with a direct transform in double-double
 arithmetic (about 106 bits), for all lengths up to 512, larger and prime
 lengths, batches, strides, embedded arrays, several dimensions, unaligned and
 in-place arrays, and check that nothing else is written. The relative root
-mean square error must be below `eps * log2(N)`; so far it is less than half
-of that.
+mean square error must be below `eps * log2(N)`; so far it is less than 0.6
+times that.
 
 Every SIMD target is tested, AVX-512 in Intel's emulator SDE.
 

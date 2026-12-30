@@ -2,7 +2,7 @@
 cmake_minimum_required(VERSION 3.18)
 project(hwyfft_consumer LANGUAGES C CXX)
 
-find_package(hwyfft 0.1 REQUIRED)
+find_package(hwyfft 0.2 REQUIRED)
 # The compatibility package is in the same prefix, and must not be found
 # there unless it is asked for.
 find_package(FFTW3 QUIET CONFIG)
