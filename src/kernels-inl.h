@@ -38,6 +38,14 @@ HWY_INLINE void Assign(const V& from, V& to) {
 #endif
 }
 
+// The same for reading elements of arrays, as function arguments for example.
+template <class V>
+HWY_INLINE V Copy(const V& from) {
+  V to;
+  Assign(from, to);
+  return to;
+}
+
 // The constructors are not left to the compiler: those that it generates are
 // not compiled for the SIMD target, and then cannot inline Highway's.
 template <class D>
@@ -150,10 +158,10 @@ HWY_INLINE void ButterflyOdd(D d, size_t radix, Complex<D>* HWY_RESTRICT a,
     for (size_t j = 1; j <= half; ++j, roots += 2) {
       const auto c = hn::Set(d, roots[0]);
       const auto s = hn::Set(d, roots[1]);
-      even.re = hn::MulAdd(c, sum[j].re, even.re);
-      even.im = hn::MulAdd(c, sum[j].im, even.im);
-      odd.re = hn::MulAdd(s, dif[j].re, odd.re);
-      odd.im = hn::MulAdd(s, dif[j].im, odd.im);
+      even.re = hn::MulAdd(c, Copy(sum[j].re), even.re);
+      even.im = hn::MulAdd(c, Copy(sum[j].im), even.im);
+      odd.re = hn::MulAdd(s, Copy(dif[j].re), odd.re);
+      odd.im = hn::MulAdd(s, Copy(dif[j].im), odd.im);
     }
     a[k] = SubI(d, even, odd);
     a[radix - k] = AddI(d, even, odd);
