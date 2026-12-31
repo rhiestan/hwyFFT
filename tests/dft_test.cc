@@ -171,6 +171,36 @@ TEST_CASE("strides and distances") {
   }
 }
 
+TEST_CASE("long lines apart and interleaved") {
+  // Too long for a block of lanes with any target: these are copied to a
+  // buffer, in blocks of up to 16, if there are enough of them.
+  struct Case {
+    Layout in, out;
+  };
+  for (const int n : {8209, 8400}) {
+    for (const int howmany : {1, 3, 4, 7, 16, 21}) {
+      const Case cases[] = {
+          {{{}, howmany, 1}, {{}, howmany, 1}},
+          {{{}, howmany + 1, 1}, {{}, 1, n + 2}},
+          {{{}, 1, n}, {{}, howmany, 1}},
+          {{{}, -howmany, 1}, {{}, howmany + 3, -1}},
+      };
+      for (const Case& c : cases) {
+        for (const bool in_place : {false, true}) {
+          Problem p;
+          p.n = {n};
+          p.howmany = howmany;
+          p.in = c.in;
+          p.out = c.out;
+          p.in_place = in_place;
+          p.sign = howmany % 2 == 0 ? HWYFFT_FORWARD : HWYFFT_BACKWARD;
+          CheckBothPrecisions(p);
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("two dimensions") {
   const std::vector<int> sizes[] = {
       {1, 1},   {1, 7},   {7, 1},   {2, 2},    {3, 5},   {5, 3},    {4, 16},

@@ -176,7 +176,8 @@ the algorithms of Rader or Bluestein for lengths with larger prime factors.
 Real transforms of even length use a complex one of half the length. SIMD vectors hold
 the same element of several transforms: of a batch, of the columns of a
 multi-dimensional transform, or of the parts of a long single transform, which
-is split into two factors. [plan.h](src/plan.h) describes how it fits
+is split into two factors. Long lines that are not contiguous in memory are
+copied to a buffer first, several at a time. [plan.h](src/plan.h) describes how it fits
 together.
 
 ## Tests

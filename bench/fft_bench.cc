@@ -43,7 +43,8 @@ struct Case {
   bool is_float;
   std::vector<int> dims;
   int howmany;
-  bool is_real = false;  // r2c
+  bool is_real = false;      // r2c
+  bool interleaved = false;  // the transforms of the batch
 
   // The distance of the transforms, in complex numbers.
   int Distance() const {
@@ -79,6 +80,26 @@ const std::vector<Case>& Cases() {
       c.push_back({"r2c2d", true, {n, n}, 1, true});
     }
     c.push_back({"r2cbatch1024", true, {1024}, 64, true});
+    for (const bool interleaved : {true, false}) {
+      const char* set = interleaved ? "interleaved" : "contiguous";
+      for (const bool is_float : {true, false}) {
+        for (const int n : {1000, 1024, 4000, 4096, 5000, 8192, 10007, 16384,
+                            65536, 100000}) {
+          c.push_back({set, is_float, {n}, 64, false, interleaved});
+        }
+      }
+      c.push_back({set, true, {1024}, 64, true, interleaved});
+      c.push_back({set, true, {16384}, 64, true, interleaved});
+    }
+    // Fewer than a vector has room for.
+    for (const int n : {1024, 16384}) {
+      c.push_back({"interleaved", true, {n}, 3, false, true});
+      c.push_back({"interleaved", false, {n}, 3, false, true});
+    }
+    for (const int n : {2048, 4096, 5000, 8192}) {
+      c.push_back({"large2d", true, {n, n}, 1});
+      c.push_back({"large2d", false, {n, n}, 1});
+    }
     return c;
   }();
   return cases;
@@ -116,14 +137,17 @@ using PlanMany = void* (*)(int, const int*, int, void*, const int*, int, int,
 std::function<void()> PlanFftw(PlanMany plan_many, PlanManyReal plan_real,
                                void (*execute)(void*), void (*destroy)(void*),
                                const Case& c, void* data) {
-  const int distance = c.Distance();
+  const int stride = c.interleaved ? c.howmany : 1;
+  const int distance = c.interleaved ? 1 : c.Distance();
+  const int real_distance = c.interleaved ? 1 : 2 * distance;
   const int rank = static_cast<int>(c.dims.size());
-  void* plan = c.is_real ? plan_real(rank, c.dims.data(), c.howmany, data,
-                                     nullptr, 1, 2 * distance, data, nullptr, 1,
-                                     distance, HWYFFT_MEASURE)
-                         : plan_many(rank, c.dims.data(), c.howmany, data,
-                                     nullptr, 1, distance, data, nullptr, 1,
-                                     distance, HWYFFT_FORWARD, HWYFFT_MEASURE);
+  void* plan = c.is_real
+                   ? plan_real(rank, c.dims.data(), c.howmany, data, nullptr,
+                               stride, real_distance, data, nullptr, stride,
+                               distance, HWYFFT_MEASURE)
+                   : plan_many(rank, c.dims.data(), c.howmany, data, nullptr,
+                               stride, distance, data, nullptr, stride,
+                               distance, HWYFFT_FORWARD, HWYFFT_MEASURE);
   if (plan == nullptr) return {};
   const std::shared_ptr<void> owner(plan, destroy);
   return [owner, execute] { execute(owner.get()); };
@@ -154,7 +178,7 @@ Library HwyFft() {
 Library KissFft() {
   return {
       "KissFFT", [](const Case& c, void* data) -> std::function<void()> {
-        if (c.is_real) return {};
+        if (c.is_real || c.interleaved) return {};
         size_t bytes = c.is_float ? 8 : 16;
         for (const int n : c.dims) bytes *= static_cast<size_t>(n);
         const int rank = static_cast<int>(c.dims.size());
@@ -235,7 +259,7 @@ int main(int argc, char** argv) {
   // The rate is the usual one for FFTs, with 5 N log2 N operations.
   printf(
       "In place, forward, one thread. Microseconds (GFlop/s) for all "
-      "batches.\n%-28s",
+      "batches.\n(i.: interleaved)\n%-32s",
       "");
   for (const Library& library : libraries) printf("%20s", library.name.c_str());
   printf("\n");
@@ -249,6 +273,7 @@ int main(int argc, char** argv) {
       label += (label.back() == ' ' ? "" : "x") + std::to_string(dim);
     }
     if (c.howmany != 1) label += ", batch " + std::to_string(c.howmany);
+    if (c.interleaved) label += " i.";
     const double log2n = std::log2(n);
 
     // The data is zero: it stays the same when it is transformed repeatedly,
@@ -268,7 +293,7 @@ int main(int argc, char** argv) {
     }
     memset(data, 0, size * (c.is_float ? 4 : 8));
     // Alternating between the libraries spreads disturbances evenly.
-    constexpr int kRounds = 40;
+    const int kRounds = size > size_t{1} << 25 ? 8 : 40;
     for (int round = -1; round < kRounds; ++round) {
       for (size_t i = 0; i < runs.size(); ++i) {
         if (!runs[i]) continue;
@@ -285,7 +310,7 @@ int main(int argc, char** argv) {
         }
       }
     }
-    printf("%-28s", label.c_str());
+    printf("%-32s", label.c_str());
     for (size_t i = 0; i < runs.size(); ++i) {
       if (!runs[i]) {
         printf("%20s", "-");

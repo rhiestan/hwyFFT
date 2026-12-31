@@ -127,6 +127,12 @@ struct Pass {
   std::shared_ptr<const SingleFft<T>> single_fft;
   // Blocks of at most this many lines are transformed one by one.
   size_t max_single = 0;
+  // For long lines. If not 0, so many lines at a time are copied to the
+  // scratch, where their elements are adjacent, and back. Transforming them one
+  // by one where they are would load every cache line once for each line that
+  // has a part of it.
+  size_t buffer_lines = 0;
+  size_t buffer_step = 0;  // from line to line, in complex numbers
 };
 
 template <typename T>

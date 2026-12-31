@@ -649,10 +649,102 @@ void RunSingleFft(D d, const SingleFft<T>& fft, const T* in, ptrdiff_t in_step,
 // ---------------------------------------------------------------------------
 // Transform
 
+// Copies a matrix of complex numbers to its transpose: element (i, j) is at
+// from + 2 (i from_step + j) and goes to to + 2 (j to_step + i).
+template <class D, typename T = hn::TFromD<D>>
+HWY_NOINLINE void CopyTransposed(D d, const T* from, ptrdiff_t from_step,
+                                 size_t rows, size_t columns,
+                                 T* HWY_RESTRICT to, ptrdiff_t to_step) {
+  constexpr size_t kLanes = HWY_MAX_LANES_D(D);
+  hn::Vec<D> re[kLanes];
+  hn::Vec<D> im[kLanes];
+  const auto source = [=](size_t i, size_t j) {
+    return from + 2 * (static_cast<ptrdiff_t>(i) * from_step +
+                       static_cast<ptrdiff_t>(j));
+  };
+  const auto target = [=](size_t i, size_t j) {
+    return to + 2 * (static_cast<ptrdiff_t>(j) * to_step +
+                     static_cast<ptrdiff_t>(i));
+  };
+  const auto copy = [&](size_t i, size_t j) {
+    const T* HWY_RESTRICT z = source(i, j);
+    T* HWY_RESTRICT copied = target(i, j);
+    copied[0] = z[0];
+    copied[1] = z[1];
+  };
+  // In the order in which the longer side is walked through once.
+  const size_t vector_rows = rows / kLanes * kLanes;
+  const size_t vector_columns = columns / kLanes * kLanes;
+  const auto block = [&](size_t i, size_t j) {
+    for (size_t k = 0; k < kLanes; ++k) {
+      hn::Vec<D> a, b;
+      hn::LoadInterleaved2(d, source(i + k, j), a, b);
+      Assign(a, re[k]);
+      Assign(b, im[k]);
+    }
+    Transpose(d, re);
+    Transpose(d, im);
+    for (size_t k = 0; k < kLanes; ++k) {
+      hn::StoreInterleaved2(Copy(re[k]), Copy(im[k]), d, target(i, j + k));
+    }
+  };
+  if (rows >= columns) {
+    for (size_t i = 0; i < vector_rows; i += kLanes) {
+      for (size_t j = 0; j < vector_columns; j += kLanes) block(i, j);
+      for (size_t k = i; k < i + kLanes; ++k) {
+        for (size_t j = vector_columns; j < columns; ++j) copy(k, j);
+      }
+    }
+    for (size_t i = vector_rows; i < rows; ++i) {
+      for (size_t j = 0; j < columns; ++j) copy(i, j);
+    }
+    return;
+  }
+  for (size_t j = 0; j < vector_columns; j += kLanes) {
+    for (size_t i = 0; i < vector_rows; i += kLanes) block(i, j);
+    for (size_t k = j; k < j + kLanes; ++k) {
+      for (size_t i = vector_rows; i < rows; ++i) copy(i, k);
+    }
+  }
+  for (size_t j = vector_columns; j < columns; ++j) {
+    for (size_t i = 0; i < rows; ++i) copy(i, j);
+  }
+}
+
+// All lines along the loop pass.lanes, with a buffer; see Pass::buffer_lines.
+template <class D, typename T = hn::TFromD<D>>
+void RunBufferedLines(D d, const Pass<T>& pass, bool swap, const T* in, T* out,
+                      T* work) {
+  const Loop& line = pass.line;
+  const Loop& lane = pass.lanes;
+  const ptrdiff_t step = static_cast<ptrdiff_t>(pass.buffer_step);
+  T* buffer = work + pass.single_fft->work_size;
+  for (size_t j = 0; j < lane.n; j += pass.buffer_lines) {
+    const size_t count = std::min(pass.buffer_lines, lane.n - j);
+    const T* from = in + 2 * static_cast<ptrdiff_t>(j) * lane.in;
+    T* to = out + 2 * static_cast<ptrdiff_t>(j) * lane.out;
+    const bool copy_in = line.in != 1;
+    const bool copy_out = line.out != 1;
+    if (copy_in) CopyTransposed(d, from, line.in, line.n, count, buffer, step);
+    for (size_t i = 0; i < count; ++i) {
+      const ptrdiff_t offset = 2 * static_cast<ptrdiff_t>(i);
+      RunSingleFft(d, *pass.single_fft,
+                   copy_in ? buffer + offset * step : from + offset * lane.in,
+                   1,
+                   copy_out ? buffer + offset * step : to + offset * lane.out,
+                   1, swap, work);
+    }
+    if (copy_out) CopyTransposed(d, buffer, step, count, line.n, to, line.out);
+  }
+}
+
 // All lines along the loop pass.lanes.
 template <class D, typename T = hn::TFromD<D>>
 void RunLines(D d, const Pass<T>& pass, bool swap, const T* in, T* out,
               T* work) {
+  if (pass.buffer_lines != 0) {
+    return RunBufferedLines(d, pass, swap, in, out, work);
+  }
   const size_t lanes = hn::Lanes(d);
   const Loop& line = pass.line;
   const Loop& lane = pass.lanes;

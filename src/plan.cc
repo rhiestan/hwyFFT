@@ -396,8 +396,19 @@ Transform<T> MakeTransform(const std::vector<Loop>& dims,
                          !(adjacent && tables.LanesConflict(n)));
     if (pass.single_fft != nullptr) {
       pass.max_single = blocks ? lanes / 2 : lanes;
-      transform.work_size =
-          std::max(transform.work_size, pass.single_fft->work_size);
+      size_t size = pass.single_fft->work_size;
+      if (!tables.FitsLanes(n) && !adjacent && pass.lanes.n >= lanes &&
+          (pass.line.in == 1 || pass.lanes.in == 1) &&
+          (pass.line.out == 1 || pass.lanes.out == 1)) {
+        // At least a cache line of 64 bytes; more is not faster.
+        pass.buffer_lines = std::max(lanes, 64 / (2 * sizeof(T)));
+        // Equal positions in different lines do not compete for the same
+        // places in the cache.
+        pass.buffer_step = PaddedSize(n, lanes) / 2 + 128 / sizeof(T);
+        size +=
+            2 * pass.buffer_step * std::min(pass.buffer_lines, pass.lanes.n);
+      }
+      transform.work_size = std::max(transform.work_size, size);
     }
     if (blocks) {
       pass.lane_fft = tables.Lane(n);
