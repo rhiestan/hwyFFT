@@ -13,6 +13,7 @@ add_subdirectory(reference)
 add_executable(hwyfft_tests
   api_test.cc
   dft_test.cc
+  large_test.cc
   main.cc
   real_test.cc
   test_util.cc
@@ -25,6 +26,28 @@ add_executable(c_header_test c_header_test.c)
 target_link_libraries(c_header_test PRIVATE hwyfft::hwyfft hwyfft_options)
 set_target_properties(c_header_test PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME c_header_test COMMAND c_header_test)
+
+# Programs without doctest: in one of them the first use of the library is in
+# several threads, in the other one allocations fail.
+add_executable(stress_test stress_test.cc)
+target_link_libraries(stress_test PRIVATE
+  hwyfft::hwyfft hwyfft_options Threads::Threads)
+add_test(NAME stress_test COMMAND stress_test)
+
+add_executable(oom_test oom_test.cc)
+target_link_libraries(oom_test PRIVATE
+  hwyfft::hwyfft hwyfft_options Threads::Threads)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT BUILD_SHARED_LIBS
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  target_compile_definitions(oom_test PRIVATE HWYFFT_TEST_WRAP_MALLOC)
+  target_link_options(oom_test PRIVATE
+    "LINKER:--wrap=malloc" "LINKER:--wrap=free" "LINKER:--wrap=_Znwm"
+    "LINKER:--wrap=_ZdlPv" "LINKER:--wrap=_ZdlPvm")
+endif()
+foreach(type IN ITEMS float double)
+  add_test(NAME oom_test_${type} COMMAND oom_test ${type})
+  set_tests_properties(oom_test_${type} PROPERTIES SKIP_RETURN_CODE 77)
+endforeach()
 
 if(HWYFFT_FFTW3_COMPAT)
   add_executable(fftw3_test compat_consumer/fftw3_test.cc)

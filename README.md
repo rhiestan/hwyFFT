@@ -190,6 +190,17 @@ times that.
 
 Every SIMD target is tested, AVX-512 in Intel's emulator SDE.
 
+Further tests:
+
+- [stress_test.cc](tests/stress_test.cc): many threads make, share, execute and
+  destroy random plans, also with ThreadSanitizer.
+- [oom_test.cc](tests/oom_test.cc): each allocation of planning fails in turn.
+  There must be no plan and no leak, and executing a plan must always work. It
+  runs with static libraries on Linux.
+- [large_test.cc](tests/large_test.cc): strides and distances up to 2^31. Its
+  transforms of up to 2^32 numbers need up to 64 GiB of memory, and only run
+  on request: `hwyfft_tests --no-skip "--test-case=huge*"`.
+
 [plan_fuzzer.cc](tests/fuzz/plan_fuzzer.cc) is a libFuzzer target for the
 planning and execution functions. It is not part of the build; how to compile
 it is described there.
